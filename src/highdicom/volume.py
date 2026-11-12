@@ -22,6 +22,7 @@ from highdicom.spatial import (
     PATIENT_ORIENTATION_OPPOSITES,
     VOLUME_INDEX_CONVENTION,
     _DEFAULT_EQUALITY_TOLERANCE,
+    _DEFAULT_PERPENDICULAR_TOLERANCE,
     _is_matrix_orthogonal,
     _normalize_patient_orientation,
     _stack_affine_matrix,
@@ -1789,7 +1790,10 @@ class _VolumeBase(ABC):
         mode: PadModes = PadModes.CONSTANT,
         constant_value: float = 0.0,
         per_channel: bool = False,
-        tol: float = _DEFAULT_EQUALITY_TOLERANCE,
+        spacing_tol: float = 1e-3,
+        position_tol: float = 1e-2,
+        parallel_tol: float = _DEFAULT_PERPENDICULAR_TOLERANCE,
+        tol: float | None = None,
     ) -> Self:
         """Match the geometry of this volume to another.
 
@@ -1817,6 +1821,24 @@ class _VolumeBase(ABC):
             the entire array). For other padding modes, this argument makes no
             difference. This should be True only if the volume has a channel
             dimension.
+        spacing_tol: float, optional
+            Relative tolerance on the ratio of the voxel spacing of ``other``
+            to that of this volume along each axis. The ratio must be within
+            ``spacing_tol * n`` of the nearest integer ``n``, i.e. the
+            tolerance scales with the integer step size.
+        position_tol: float, optional
+            Tolerance on the translation between the two volumes along each
+            axis, expressed as a fraction of a voxel (of this volume, after
+            permutation). The translation must be within this fraction of an
+            integer number of voxels. The same tolerance is applied to the
+            misalignment at the far end of the target grid, which accumulates
+            any small spacing discrepancy over the extent of the volume.
+        parallel_tol: float, optional
+            Tolerance used when deciding whether direction vectors of the two
+            volumes are parallel.
+        tol: float | None, optional
+            Deprecated. If provided, it overrides both ``spacing_tol`` and
+            ``position_tol``. Use those parameters instead.
 
         Returns
         -------
@@ -1830,14 +1852,25 @@ class _VolumeBase(ABC):
             If the geometries cannot be matched without resampling the array.
 
         """
+        if tol is not None:
+            warnings.warn(
+                "The 'tol' parameter of 'match_geometry' is deprecated and "
+                "will be removed in a future release. Use 'spacing_tol' and "
+                "'position_tol' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            spacing_tol = tol
+            position_tol = tol
+
         if (
             self.frame_of_reference_uid is not None and
-            other.frame_of_reference_uid is not None
+            other.frame_of_reference_uid is not None and
+            self.frame_of_reference_uid != other.frame_of_reference_uid
         ):
-            if self.frame_of_reference_uid != self.frame_of_reference_uid:
-                raise RuntimeError(
-                    "Volumes do not have matching frame of reference UIDs."
-                )
+            raise RuntimeError(
+                "Volumes do not have matching frame of reference UIDs."
+            )
 
         if self.coordinate_system != other.coordinate_system:
             raise RuntimeError(
@@ -1846,28 +1879,31 @@ class _VolumeBase(ABC):
 
         permute_indices = []
         step_sizes = []
+        signed_scale_factors = []
         for u, s in zip(other.unit_vectors(), other.spacing):
             for j, (v, t) in enumerate(
                 zip(self.unit_vectors(), self.spacing)
             ):
                 dot_product = u @ v
                 if (
-                    np.abs(dot_product - 1.0) < tol or
-                    np.abs(dot_product + 1.0) < tol
+                    np.abs(dot_product - 1.0) < parallel_tol or
+                    np.abs(dot_product + 1.0) < parallel_tol
                 ):
                     permute_indices.append(j)
 
                     scale_factor = s / t
                     step = int(np.round(scale_factor))
-                    if abs(scale_factor - step) > tol:
+                    if abs(scale_factor - step) > spacing_tol * abs(step):
                         raise RuntimeError(
                             "Non-integer scale factor required."
                         )
 
                     if dot_product < 0.0:
                         step = -step
+                        scale_factor = -scale_factor
 
                     step_sizes.append(step)
+                    signed_scale_factors.append(scale_factor)
 
                     break
             else:
@@ -1892,10 +1928,11 @@ class _VolumeBase(ABC):
         requires_crop = False
         requires_pad = False
 
-        for v, spacing, step, out_shape, in_shape in zip(
+        for v, spacing, step, scale_factor, out_shape, in_shape in zip(
             new_volume.unit_vectors(),
             new_volume.spacing,
             step_sizes,
+            signed_scale_factors,
             other.spatial_shape,
             new_volume.spatial_shape,
         ):
@@ -1904,10 +1941,23 @@ class _VolumeBase(ABC):
             start_pos = int(np.round(start_ind))
             end_pos = start_pos + out_shape * step
 
-            if abs(start_pos - start_ind) > tol:
+            if abs(start_pos - start_ind) > position_tol:
                 raise RuntimeError(
                     "Required translation is non-integer "
                     "multiple of voxel spacing."
+                )
+
+            # Small spacing discrepancies accumulate along the axis, so also
+            # check the misalignment at the far end of the target grid
+            far_misalignment = (
+                (start_ind - start_pos) +
+                (out_shape - 1) * (scale_factor - step)
+            )
+            if abs(far_misalignment) > position_tol:
+                raise RuntimeError(
+                    "Voxel grids drift out of alignment by more than "
+                    "'position_tol' along an axis due to a small difference "
+                    "in spacing."
                 )
 
             if step > 0:
@@ -1937,11 +1987,6 @@ class _VolumeBase(ABC):
                 slice(crop_start, crop_stop, step)
             )
             pad_values.append((pad_before, pad_after))
-
-        if not (
-            requires_permute or requires_pad or requires_crop
-        ):
-            new_volume = new_volume.copy()
 
         if requires_pad:
             new_volume = new_volume.pad(
@@ -2972,6 +3017,7 @@ class Volume(_VolumeBase):
             affine=self._affine.copy(),
             coordinate_system=self.coordinate_system,
             frame_of_reference_uid=self.frame_of_reference_uid,
+            channels=self._channels,
         )
 
     def with_array(
@@ -3426,29 +3472,58 @@ class Volume(_VolumeBase):
         if output_range <= 0.0:
             raise ValueError('Output min must be below output max.')
 
-        if (
+        array = self.array
+        is_per_channel = (
             per_channel and
-            self.number_of_channel_dimensions > 1
-        ):
-            imin = self.array.min(axis=(0, 1, 2), keepdims=True)
-            imax = self.array.max(axis=(0, 1, 2), keepdims=True)
+            self.number_of_channel_dimensions > 0
+        )
+        if is_per_channel:
+            imin = array.min(axis=(0, 1, 2), keepdims=True)
+            imax = array.max(axis=(0, 1, 2), keepdims=True)
+        else:
+            imin = array.min()
+            imax = array.max()
 
+        if np.issubdtype(array.dtype, np.integer):
+            # Subtract in the matching unsigned dtype before converting to
+            # float, retaining small differences near 64-bit integer limits.
+            # Write directly into the floating output to avoid an additional
+            # full-volume unsigned array allocation.
+            unsigned_dtype = np.dtype(f'u{array.dtype.itemsize}')
+            new_array = np.empty(array.shape, dtype=np.float64)
+            np.subtract(
+                array, imin, out=new_array, dtype=unsigned_dtype,
+                casting='unsafe',
+            )
+            peak_to_peak = np.subtract(
+                imax, imin, dtype=unsigned_dtype, casting='unsafe',
+            )
+            safe_peak_to_peak = np.where(
+                peak_to_peak == 0, output_range, peak_to_peak,
+            )
+            new_array *= output_range / safe_peak_to_peak
+            new_array += output_min
+            return self.with_array(new_array)
+
+        if is_per_channel:
             peak_to_peak = imax - imin
 
-            # Avoid division by zerp
-            peak_to_peak[peak_to_peak == 0.0] = output_range
-            scale_factor = output_range / peak_to_peak
+            # Constant channels map to output_min; keep their inert scale at
+            # 1.0 while avoiding division by zero.
+            safe_peak_to_peak = np.where(
+                peak_to_peak == 0.0,
+                output_range,
+                peak_to_peak,
+            )
+            scale_factor = output_range / safe_peak_to_peak
         else:
-            imin = self.array.min()
-            imax = self.array.max()
-
             if imin == imax:
                 # Avoid division by zero
                 scale_factor = 1.0
             else:
                 scale_factor = output_range / (imax - imin)
 
-        new_array = (self.array - imin) * scale_factor + output_min
+        new_array = (array - imin) * scale_factor + output_min
 
         return self.with_array(new_array)
 
@@ -3646,7 +3721,10 @@ class Volume(_VolumeBase):
                 for s, (p1, p2) in zip(self.spatial_shape, full_pad_width)
             ]
             # preallocate output array
-            new_array = np.zeros([*out_spatial_shape, *self.channel_shape])
+            new_array = np.zeros(
+                [*out_spatial_shape, *self.channel_shape],
+                dtype=self.array.dtype,
+            )
             for cind in itertools.product(
                 *[range(n) for n in self.channel_shape]
             ):
