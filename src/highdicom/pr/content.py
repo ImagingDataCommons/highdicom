@@ -529,12 +529,12 @@ class GraphicAnnotation(Dataset):
             Sequence of referenced datasets. Graphic and text objects shall be
             rendered on all images in this list. If explicitly set to ``None``,
             the Referenced Image Sequence will not be included in the resulting
-            dataset, which communicates that the objects apply to all images in
-            the Referenced Series Sequence of the presentation state that
-            contains this Graphic Annotation (i.e. images passed to the
-            ``referenced_images`` parameter of the constructor of the
-            presentation state object that also includes this Graphic
-            Annotation).
+            dataset, which communicates that the graphic and text objects apply
+            to all frames of all images in the Referenced Series Sequence of
+            the presentation state that contains this Graphic Annotation (i.e.
+            images passed to the ``referenced_images`` parameter of the
+            constructor of the presentation state object that also includes
+            this Graphic Annotation).
         graphic_layer: highdicom.pr.GraphicLayer
             Graphic layer to which this annotation should belong.
         referenced_frame_number: Union[int, Sequence[int], None], optional
@@ -627,7 +627,9 @@ class GraphicAnnotation(Dataset):
         rows = referenced_images[0].Rows
         columns = referenced_images[0].Columns
 
-        is_multiframe = is_multiframe_image(referenced_images[0])
+        is_multiframe = any(
+            is_multiframe_image(im) for im in referenced_images
+        )
         if is_multiframe and len(referenced_images) > 1:
             raise ValueError(
                 'If referenced images are multi-frame, only a single image '
