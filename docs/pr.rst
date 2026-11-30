@@ -72,7 +72,7 @@ class. as follows (in the order they are applied)
      by the modality. It is quite unusual to need to override the original
      image's modality LUT.
    - One or more ``voi_lut_transformations`` as a sequence of
-     :class:`highdicom.SoftcopyVOILUTTransformation`. These define a particular
+     :class:`highdicom.pr.SoftcopyVOILUTTransformation`. These define a particular
      intensity range of "values of interest" to which the image should be
      limited for display. Particularly for modalities with high dynamic range
      (e.g., CTs and X-Rays), these allow you to render images that best display
@@ -108,9 +108,6 @@ noted otherwise above. If they are not specified, but a corresponding transform
 exists in the referenced image, the referenced image transform will be copied
 to the presentation state such that the image is displayed the same way with
 the presentation state as without it.
-
-Advanced Blending Presentation States
--------------------------------------
 
 Graphic and Text Objects
 ------------------------
@@ -161,14 +158,14 @@ Some examples of constructing Graphic Objects are given below:
     import numpy as np
 
     # Graphic Object containing a point
-    polyline = hd.pr.GraphicObject(
+    point_object = hd.pr.GraphicObject(
         graphic_type=hd.pr.GraphicTypeValues.POINT,
         graphic_data=np.array([[15.0, 15.0]]),  # coordinates of point
         units=hd.pr.AnnotationUnitsValues.PIXEL,  # units for graphic data
     )
 
     # Graphic Object containing a polyline
-    polyline = hd.pr.GraphicObject(
+    polyline_object = hd.pr.GraphicObject(
         graphic_type=hd.pr.GraphicTypeValues.POLYLINE,
         graphic_data=np.array([
             [10.0, 10.0],
@@ -223,14 +220,14 @@ Some examples of constructing Text Objects are given below:
     import highdicom as hd
 
     # Text Object using a bounding box
-    text1 = hd.pr.TextObject(
+    text_object_1 = hd.pr.TextObject(
         text_value="Suspected lesion",
         bounding_box=(100, 500, 150, 550),  # coordinates of bounding box
         units=hd.pr.AnnotationUnitsValues.PIXEL,  # units for bounding box
     )
 
     # Text Object using an anchor point and with tracking information
-    text2 = hd.pr.TextObject(
+    text_object_2 = hd.pr.TextObject(
         text_value="Biopsy clip",
         anchor_point=(250, 300),  # coordinates of bounding box
         units=hd.pr.AnnotationUnitsValues.PIXEL,  # units for bounding box
@@ -243,21 +240,61 @@ Graphic Annotations, Graphic Layers, and Graphic Groups
 
 Graphic Objects and Text Objects are grouped together in multiple ways within a
 Presentation State to create Graphic Annotations, Graphic Layers, and Graphic
-Groups. Graphic Annotations actually contain the objects within the structure
-of the Presentation State file. Graphic Layers define which objects are rendered
-above or below other objects. Graphic Groups are optional, and provide a way
-to logically group objects in different layers that belong together.
+Groups. Graphic Annotations actually contain the graphic objects and text
+objects within the structure of the Presentation State file. Graphic Layers
+define which objects are rendered above or below other objects. Graphic Groups
+are optional, and provide a way to logically group objects in different layers
+that belong together.
 
 Graphic Layers
 ~~~~~~~~~~~~~~
 
+A Graphic Layer object defines a set of objects that are rendered as a single
+layer in the rendering pipeline, in a single color. The
+:class:`highdicom.pr.GraphicLayer` class contains the information that defines
+these layers. You don't place objects into a graphic layer, rather you
+reference these layers later when you create Graphic Annotations (see
+:ref:`graphic_annotations`). The ``order`` parameter, an integer, controls the
+order in which layers are drawn. Layers with a lower order are drawn first, and
+therefore appear underneath layers with a higher order if they overlap. You
+must also provide a ``layer_name`` consistint of uppercase characters and
+underscores only, and optionally a longer free-text description and display
+color (using the :class:`highdicom.color.CIELabColor` class). It is probably
+worth re-iterating here that it is perfectly valid to use any color in a
+Grayscale Presentation State object (because "Grayscale" describes the input
+image, not how it is rendered when the presentation state is applied).
 
+Layer information is required, even if there is only a single layer in the
+presentation state.
+
+In this example, we define two layers and provide all optional attributes.
+
+.. code-block:: python
+
+    import highdicom as hd
+
+    base_layer = hd.pr.GraphicLayer(
+        layer_name='BASE_LAYER',
+        order=1,
+        description='Base layer for annotations',
+        display_color=hd.color.CIELabColor.from_string('red')
+    )
+
+    upper_layer = hd.pr.GraphicLayer(
+        layer_name='UPPER_LAYER',
+        order=2,
+        description='Upper layer for annotations',
+        display_color=hd.color.CIELabColor.from_string('yellow')
+    )
+
+
+.. _graphic_annotations:
 
 Graphic Annotations
 ~~~~~~~~~~~~~~~~~~~
 
 Graphic Objects and Text Objects are grouped together within items of the
-Graphic Annotation Sequence. In highdicom we use the
+*GraphicAnnotationSequence* attribute. In highdicom we use the
 :class:`highdicom.pr.GraphicAnnotation` class to represent these items. Any
 number and combination of Graphic Objects and/or Text Objects may be placed
 together in a Graphic Annotation, provided that there is at least one object
@@ -265,28 +302,86 @@ in total.
 
 All objects within a Graphic Annotation belong to the same Graphic Layer (see
 below) and are rendered over the same image or image frame (or set of images or
-image frames).
+image frames). You can include different Graphic Annotations in a single
+Presentation State object, with each drawn over a possibly different single
+frame image from a series or different frame from a multiframe image.
 
 To construct a Graphic Annotation, pass the list of images to which the
 annotations apply, the Graphic Layer object to which the objects in this
 annotation belong, and the objects themselves.
 
-WHAT TO DO IF THEY APPLY TO ALL???
+The following example uses the components we defined in the snippets above:
 
+.. code-block:: python
 
-ADD AN EXAMPLE
+    # Read the image dataset that the annotation should apply to
+    image_dataset = pydicom.dcmread('/path/to/image.dcm')
+
+    annotation = hd.pr.GraphicAnnotation(
+        referenced_images=[image_dataset],
+        graphic_layer=base_layer,
+        graphic_objects=[polyline_object, point_object],
+        text_objects=[text_object_1],
+    )
+
+If the Graphic Annotation is intended to apply to every image that is
+referenced by the entire presentation state object (and every frame within
+those images if any are multiframe images), then you may pass
+``referenced_images=None`` explicitly (there is no default value). In this
+situation, the annotation applies to all images and/or image frames passed to
+the ``referenced_images`` parameter of the presentation state object
+constructor that this Graphic Annotation is eventually included in (see below).
 
 Graphic Groups
 ~~~~~~~~~~~~~~
+
+Graphic Groups are similar to Graphic Layers in that they define a logical
+grouping of objects, but, unlike Graphic Layers, they are optional. They are
+intended to define groupings of objects that somehow "belong" together across
+Graphivc Annotations, regardless of their layer and color. For example, you may
+wish to group together a few graphic objects along with a text object
+indicating what the graphics represent to represent a single region of interest
+(lesion, fracture, etc) resulting from interpreting an image. The DICOM
+standard states that objects belonging to the same Graphic Groups "shall be
+handled together (e.g., rotate, move)" but leaves the specifics of this up to
+the receiving application. Generally, we find it is not necessary to use
+Graphic Groups, but you may find it helpful in certain situations.
+
+Like Graphic Layers, you first define Graphic Groups in a
+:class:`highdicom.pr.GraphicGroup` object, and then pass this item when
+constructing the relevant Graphic Objects and Text Objects. The constructor of
+:class:`highdicom.pr.GraphicGroup` requires an integer identifier
+``graphic_group_id`` and free-text ``label``, and may optionally include a
+longer free-text ``description``.
+
+Simple construction of a Graphic Group therefore looks like this:
+
+.. code-block:: python
+
+    import highdicom as hd
+
+    graphic_group = hd.pr.GraphicGroup(
+        graphic_group_id=1,
+        label='Suspected lesion',
+    )
+
+For an example of how to use Graphic Groups alongside the other relevant
+classes, see :ref:`pr_example_with_groups`.
 
 Constructing Presentation States
 --------------------------------
 
 To create a Presentation State object, you pass the standard :ref:`basic`, a
-list of all referenced images, and any pixel transforms, graphic annotations,
-or graphic layers that you want to include.
+list of all referenced images, and any pixel transforms and Graphic Annotations
+that you want to include. Graphic Layers and Graphic Groups that referenced by
+the Graphic Annotations must also be passed directly to the constructor of the
+Presentation State.
 
-A full example of creating a GSPS is given below:
+A full example of creating a
+:class:`highdicom.pr.GrayscaleSoftcopyPresentationState` is given below. The
+process for :class:`highdicom.pr.ColorSoftcopyPresentationState` or
+:class:`highdicom.pr.PseudoColorSoftcopyPresentationState` is almost identical,
+but the allowable pixel transforms differ.
 
 .. code-block:: python
 
@@ -366,3 +461,133 @@ A full example of creating a GSPS is given below:
 
     # Save the GSPS file
     gsps.save_as('gsps.dcm')
+
+
+.. _pr_example_with_groups:
+
+Full Example with Graphic Groups
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The following example shows how Graphic Groups, Graphic Layers, and Graphic
+Annotations interact. We create two bounding box Graphic Objects showing the
+locations of two fractures. Each bounding box is accompanied by a Text Object
+labelling it. The two bounding boxes belong in a single Graphic Annotation in
+one layer, and the textual labels in a second GraphicAnnotation in a higher
+layer. However, a Graphic Group is used to tie each textual to its
+corresponding bounding box, despite them existing in different Graphics
+Annotations and layers.
+
+
+.. code-block:: python
+
+    import numpy as np
+    import pydicom
+    import highdicom as hd
+
+
+    # Read the image dataset that the annotation should apply to
+    # Here we use a file from highdicom's test data
+    image_dataset = pydicom.dcmread('data/test_files/ct_image.dcm')
+
+    # Two Graphic Layers, lower for graphics, higher for text
+    graphics_layer = hd.pr.GraphicLayer(
+        layer_name='GRAPHIC_LAYER',
+        order=1,
+        display_color=hd.color.CIELabColor.from_string('blue')
+    )
+    text_layer = hd.pr.GraphicLayer(
+        layer_name='TEXT_LAYER',
+        order=2,
+        display_color=hd.color.CIELabColor.from_string('green')
+    )
+
+    # Two Graphic Groups, one for each fracture
+    group_1 = hd.pr.GraphicGroup(
+        graphic_group_id=1,
+        label='Fracture 1',
+    )
+    group_2 = hd.pr.GraphicGroup(
+        graphic_group_id=2,
+        label='Fracture 2',
+    )
+
+    # Create Graphic and Text Objects
+    bbox_1 = hd.pr.GraphicObject(
+        graphic_type=hd.pr.GraphicTypeValues.POLYLINE,
+        graphic_data=np.array([
+            [10.0, 10.0],
+            [20.0, 10.0],
+            [20.0, 20.0],
+            [10.0, 20.0]]
+        ),
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        graphic_group=group_1,
+    )
+    text_1 = hd.pr.TextObject(
+        text_value="Suspected Fracture 1",
+        anchor_point=(15, 15),
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        graphic_group=group_1,
+    )
+
+    bbox_2 = hd.pr.GraphicObject(
+        graphic_type=hd.pr.GraphicTypeValues.POLYLINE,
+        graphic_data=np.array([
+            [80.0, 80.0],
+            [100.0, 80.0],
+            [100.0, 100.0],
+            [80.0, 100.0]]
+        ),
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        graphic_group=group_2,
+    )
+    text_2 = hd.pr.TextObject(
+        text_value="Suspected Fracture 2",
+        anchor_point=(90, 90),
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        graphic_group=group_2,
+    )
+
+    # Create the Graphic Annotations containing the objects, one for the
+    # bounding boxes and one for the text
+    graphic_annotation = hd.pr.GraphicAnnotation(
+        referenced_images=[image_dataset],
+        graphic_layer=graphics_layer,
+        graphic_objects=[bbox_1, bbox_2],
+    )
+    text_annotation = hd.pr.GraphicAnnotation(
+        referenced_images=[image_dataset],
+        graphic_layer=text_layer,
+        text_objects=[text_1, text_2],
+    )
+
+    # Assemble the components into a GSPS object
+    gsps = hd.pr.GrascaleSoftcopyPresentationState(
+        referenced_images=[image_dataset],
+        series_instance_uid=hd.UID(),
+        series_number=123,
+        sop_instance_uid=hd.UID(),
+        instance_number=1,
+        manufacturer='Manufacturer',
+        manufacturer_model_name='Model',
+        software_versions='v1',
+        device_serial_number='Device XYZ',
+        content_label='ANNOTATIONS',
+        graphic_layers=[graphics_layer, text_layer],
+        graphic_groups=[group_1, group_2],
+        graphic_annotations=[graphic_annotation, text_annotation],
+        institution_name='MGH',
+        institutional_department_name='Radiology',
+        series_description='Example Presentation State',
+    )
+
+    # Save the GSPS file
+    gsps.save_as('gsps_with_groups.dcm')
+
+TODO example with VOI LUT and maybe other transforms
+
+Advanced Blending Presentation States
+-------------------------------------
+
+TODO
+
