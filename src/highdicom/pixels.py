@@ -527,11 +527,13 @@ def _expand_segmented_lut(
     """
     expanded_lut_values = []
     i = 0
-    while i < len(segmented_lut_data):
+    # All segments are at least 3 values long, so a single trailing value
+    # is the padding byte of odd length 8-bit data
+    while i + 1 < len(segmented_lut_data):
         opcode = segmented_lut_data[i]
         if opcode == 0:
             # Discrete segment type (literal)
-            length = segmented_lut_data[i + 1]
+            length = int(segmented_lut_data[i + 1])
             expanded_lut_values.extend(
                 segmented_lut_data[i + 2:i + 2 + length].tolist()
             )
@@ -547,7 +549,7 @@ def _expand_segmented_lut(
                     "not be used as the first segment."
                 )
 
-            length = segmented_lut_data[i + 1]
+            length = int(segmented_lut_data[i + 1])
 
             # Need signed integers for subsequent calculations
             start_value = int(expanded_lut_values[-1])
@@ -597,11 +599,13 @@ def _get_expanded_lut_length(
     """
     total_length = 0
     i = 0
-    while i < len(segmented_lut_data):
+    # All segments are at least 3 values long, so a single trailing value
+    # is the padding byte of odd length 8-bit data
+    while i + 1 < len(segmented_lut_data):
         opcode = segmented_lut_data[i]
         if opcode == 0:
             # Discrete segment type (literal)
-            length = segmented_lut_data[i + 1]
+            length = int(segmented_lut_data[i + 1])
             total_length += length
             i += (length + 2)
         elif opcode == 1:
@@ -615,7 +619,7 @@ def _get_expanded_lut_length(
                     "not be used as the first segment."
                 )
 
-            length = segmented_lut_data[i + 1]
+            length = int(segmented_lut_data[i + 1])
             total_length += length
             i += 3
         elif opcode == 2:
