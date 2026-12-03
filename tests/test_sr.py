@@ -2264,9 +2264,10 @@ class TestDeviceObserverIdentifyingAttributes(unittest.TestCase):
         assert seq[6].ConceptCodeSequence[0] == self._role_in_procedure
 
     def test_from_sequence(self):
-        seq = DeviceObserverIdentifyingAttributes.from_sequence(
-            self._attributes
+        raw_seq = DicomSequence(
+            [Dataset.from_json(ds.to_json()) for ds in self._attributes]
         )
+        seq = DeviceObserverIdentifyingAttributes.from_sequence(raw_seq)
         assert isinstance(seq, DeviceObserverIdentifyingAttributes)
         assert len(seq) == 7
         assert seq.uid == self._uid
