@@ -783,7 +783,7 @@ class AnnotationGroup(Dataset):
 
         Values of Long Primitive Point Index List index points (coordinate
         tuples), not individual coordinate values. However, highdicom
-        versions up to 0.28.1 (and possibly other implementations) encoded
+        versions before 0.30.0 (and possibly other implementations) encoded
         the index of the first coordinate value instead. Such legacy
         encodings are detected and decoded with a warning, where possible.
         Legacy values that are also valid point indices cannot be
@@ -822,20 +822,25 @@ class AnnotationGroup(Dataset):
         if offsets[-1] >= number_of_points:
             # Not a valid point index. Check whether the values index
             # coordinate values instead (legacy encoding).
-            d = stored_coordinate_dimensionality
             if (
-                np.all(offsets % d == 0) and
-                offsets[-1] < number_of_points * d
+                np.all(offsets % stored_coordinate_dimensionality == 0) and
+                (
+                    offsets[-1] <
+                    number_of_points * stored_coordinate_dimensionality
+                )
             ):
                 warnings.warn(
                     'Values of Long Primitive Point Index List appear to '
                     'index individual coordinate values rather than points. '
                     'This non-standard encoding was used by highdicom '
-                    'versions up to 0.28.1. The values will be '
-                    'interpreted accordingly.',
+                    'versions before 0.30.0. The values will be '
+                    'interpreted accordingly. It is recommended to correct '
+                    'your existing files. See https://highdicom.readthedocs.io/'
+                    'en/latest/release_notes.html#ann-point-index-list for '
+                    'more information.',
                     UserWarning,
                 )
-                offsets = offsets // d
+                offsets = offsets // stored_coordinate_dimensionality
             else:
                 raise ValueError(
                     'Invalid Long Primitive Point Index List: values exceed '

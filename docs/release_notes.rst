@@ -7,28 +7,6 @@ Brief release notes may be found on `on Github
 <https://github.com/MGHComputationalPathology/highdicom/releases>`_. This page
 contains migration notes for major breaking changes to the library's API.
 
-.. _ann-point-index-list:
-
-Encoding of Long Primitive Point Index List in Bulk Annotations
----------------------------------------------------------------
-
-Up to version 0.28.1, highdicom encoded the Long Primitive Point Index List
-(0066,0040) of POLYGON and POLYLINE annotation groups in
-:class:`highdicom.ann.AnnotationGroup` as the (one-based) index of the first
-*coordinate value* of each annotation within the Point Coordinates Data. This
-is not consistent with the standard, which requires the index of the first
-*point* (coordinate tuple). For example, for two 2D polygons where the first
-has 4 points, the correct value is ``[1, 5]``, whereas earlier versions of
-highdicom wrote ``[1, 9]``.
-
-Newly created annotation groups now use the correct encoding. When reading,
-:meth:`highdicom.ann.AnnotationGroup.get_graphic_data()` detects the legacy
-encoding where the values cannot be valid point indices, decodes it
-accordingly and issues a warning. Other applications that read files created
-with earlier versions of highdicom (or that produce files read by highdicom)
-may need to be updated accordingly. See `issue #466
-<https://github.com/ImagingDataCommons/highdicom/issues/466>`_.
-
 .. _add-segments-deprecation:
 
 Deprecation of `add_segments` method
@@ -429,3 +407,36 @@ Note that the new defaults are more permissive for rounding error in
 individual positions and spacings, but the far-end alignment check may reject
 large volumes with slightly inexact spacings that were previously accepted. If
 this occurs, increase ``position_tol``.
+
+.. _ann-point-index-list:
+
+Encoding of Long Primitive Point Index List in Microscopy Bulk Simple Annotations
+---------------------------------------------------------------------------------
+
+Before version 0.30.0, highdicom encoded the *Long Primitive Point Index List*
+(0066,0040) in :class:`highdicom.ann.AnnotationGroup` objects with Graphic Type
+of POLYGON or POLYLINE incorrectly. Specifically it stored (one-based) indices
+of the annotations treating the *Point Coordinate Data* as a list of scalar
+values whereas the standard states that it should store (one-based) indices
+that treat *Point Coordinate Data* as a list of coordinate tuples of 2 or 3
+scalar values, as appropriate. For example, for two 2D polygons where the first
+has 4 points, the correct value of *Long Primitive Point Index List* is ``[1,
+5]``, whereas earlier versions of highdicom wrote ``[1, 9]``. Due to the
+confusion caused on this point, a correction proposal, [CP
+2683](https://www.dclunie.com/dicom-status/status.html#CP2683 is under
+consideration by the DICOM Standards Committee as of the time of writing
+(December 2026).
+
+As of version 0.30.0, newly created annotation groups use the correct encoding,
+however many objects created with earlier versions will be wrong. When reading,
+:meth:`highdicom.ann.AnnotationGroup.get_graphic_data()` first tries to
+interpret the data assuming it has been encoded correctly. If that fails
+because it finds indices that are too high to be interpreted as point indices,
+it will fall back to attempting to interpret the data using the old, incorrect,
+encoding and issue a warning pointing to this section of the release notes.
+However, this is a heuristic test that cannot succeed in all situations.
+
+We strongly suggest that users correct any existing annotation objects to use
+the correct encoding and apologize for inconvenience caused.
+
+See `issue #466 <https://github.com/ImagingDataCommons/highdicom/issues/466>`_.
