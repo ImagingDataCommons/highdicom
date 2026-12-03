@@ -437,6 +437,25 @@ encoding and issue a warning pointing to this section of the release notes.
 However, this is a heuristic test that cannot succeed in all situations.
 
 We strongly suggest that users correct any existing annotation objects to use
-the correct encoding and apologize for inconvenience caused.
+the correct encoding and apologize for inconvenience caused. The method
+:meth:`highdicom.ann.MicroscopyBulkSimpleAnnotations.fix_legacy_point_indices`
+returns a corrected copy of an existing object:
+
+.. code-block:: python
+
+   import highdicom as hd
+
+   ann = hd.ann.annread("old_annotations.dcm")
+   fixed = ann.fix_legacy_point_indices(
+       series_instance_uid=hd.UID(),
+       sop_instance_uid=hd.UID(),
+   )
+   fixed.save_as("fixed_annotations.dcm")
+
+Some encodings are valid under both interpretations, so cannot be identified
+from the values alone. For these, the method checks whether the object was
+created by a version of highdicom before 0.30.0 (using the Contributing
+Equipment Sequence or the file meta information) and corrects it only if so.
+Pass ``force=True`` to correct such ambiguous encodings regardless.
 
 See `issue #466 <https://github.com/ImagingDataCommons/highdicom/issues/466>`_.

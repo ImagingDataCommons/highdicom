@@ -1,5 +1,6 @@
 """Content that is specific to Annotation IODs."""
 from copy import deepcopy
+from enum import Enum
 from typing import cast
 import warnings
 from collections.abc import Sequence
@@ -23,6 +24,15 @@ from highdicom.content import (
 from highdicom.sr.coding import CodedConcept, _ModifiedCodedConcept
 from highdicom.uid import UID
 from highdicom._standard_utils import check_required_attributes
+
+
+class _PointIndexEncoding(Enum):
+
+    """Possible encodings of a Long Primitive Point Index List."""
+
+    VALID = 'VALID'
+    LEGACY = 'LEGACY'
+    AMBIGUOUS = 'AMBIGUOUS'
 
 
 class Measurements(Dataset):
@@ -774,20 +784,17 @@ class AnnotationGroup(Dataset):
             units = []
         return (names, value_array, units)
 
-    def _get_point_offsets(
+    def _read_point_offsets(
         self,
         number_of_points: int,
         stored_coordinate_dimensionality: int,
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, _PointIndexEncoding]:
         """Get offsets of the first point of each annotation.
 
         Values of Long Primitive Point Index List index points (coordinate
         tuples), not individual coordinate values. However, highdicom
         versions before 0.30.0 (and possibly other implementations) encoded
-        the index of the first coordinate value instead. Such legacy
-        encodings are detected and decoded with a warning, where possible.
-        Legacy values that are also valid point indices cannot be
-        distinguished and are interpreted as point indices.
+        the index of the first coordinate value instead.
 
         Parameters
         ----------
@@ -798,9 +805,14 @@ class AnnotationGroup(Dataset):
 
         Returns
         -------
-        numpy.ndarray
+        offsets: numpy.ndarray
             One-dimensional array of zero-based offsets of the first point of
-            each annotation
+            each annotation. Legacy encodings are converted to point offsets.
+        encoding: highdicom.ann.content._PointIndexEncoding
+            VALID if the values can only be point indices, LEGACY if they can
+            only be coordinate value indices, or AMBIGUOUS if they are valid
+            under both encodings (in which case `offsets` assumes point
+            indices).
 
         """
         offsets = np.frombuffer(
@@ -819,35 +831,122 @@ class AnnotationGroup(Dataset):
                 'strictly increasing.'
             )
 
+        divisible = np.all(offsets % stored_coordinate_dimensionality == 0)
+
         if offsets[-1] >= number_of_points:
             # Not a valid point index. Check whether the values index
             # coordinate values instead (legacy encoding).
             if (
-                (
-                    offsets[-1] <
-                    number_of_points * stored_coordinate_dimensionality
-                ) and
-                np.all(offsets % stored_coordinate_dimensionality == 0)
-            ):
-                warnings.warn(
-                    'Values of Long Primitive Point Index List appear to '
-                    'index individual coordinate values rather than points. '
-                    'This non-standard encoding was used by highdicom '
-                    'versions before 0.30.0. The values will be '
-                    'interpreted accordingly. It is recommended to correct '
-                    'your existing files. See https://highdicom.readthedocs.io/'
-                    'en/latest/release_notes.html#ann-point-index-list for '
-                    'more information.',
-                    UserWarning,
+                offsets[-1] <
+                number_of_points * stored_coordinate_dimensionality
+            ) and divisible:
+                return (
+                    offsets // stored_coordinate_dimensionality,
+                    _PointIndexEncoding.LEGACY,
                 )
-                offsets = offsets // stored_coordinate_dimensionality
-            else:
-                raise ValueError(
-                    'Invalid Long Primitive Point Index List: values exceed '
-                    'the number of points.'
-                )
+            raise ValueError(
+                'Invalid Long Primitive Point Index List: values exceed '
+                'the number of points.'
+            )
 
+        if divisible and len(offsets) > 1:
+            # Valid under both interpretations
+            return offsets, _PointIndexEncoding.AMBIGUOUS
+
+        return offsets, _PointIndexEncoding.VALID
+
+    def _get_point_offsets(
+        self,
+        number_of_points: int,
+        stored_coordinate_dimensionality: int,
+    ) -> np.ndarray:
+        """Get offsets of the first point of each annotation.
+
+        Legacy encodings (see :meth:`_read_point_offsets`) are detected and
+        decoded with a warning, where possible. Legacy values that are also
+        valid point indices cannot be distinguished and are interpreted as
+        point indices.
+
+        """
+        offsets, encoding = self._read_point_offsets(
+            number_of_points,
+            stored_coordinate_dimensionality,
+        )
+        if encoding == _PointIndexEncoding.LEGACY:
+            warnings.warn(
+                'Values of Long Primitive Point Index List appear to '
+                'index individual coordinate values rather than points. '
+                'This non-standard encoding was used by highdicom '
+                'versions before 0.30.0. The values will be '
+                'interpreted accordingly. It is recommended to correct '
+                'your existing files. See https://highdicom.readthedocs.io/'
+                'en/latest/release_notes.html#ann-point-index-list for '
+                'more information.',
+                UserWarning,
+            )
         return offsets
+
+    def _get_point_index_encoding(
+        self,
+        coordinate_type: AnnotationCoordinateTypeValues,
+    ) -> _PointIndexEncoding | None:
+        """Determine the encoding of the Long Primitive Point Index List.
+
+        Returns None if the group does not use the list (graphic types other
+        than POLYGON and POLYLINE).
+
+        """
+        if self.graphic_type not in (
+            GraphicTypeValues.POLYLINE,
+            GraphicTypeValues.POLYGON,
+        ):
+            return None
+        number_of_points, dim = self._get_point_count_and_dimensionality(
+            coordinate_type
+        )
+        return self._read_point_offsets(number_of_points, dim)[1]
+
+    def _get_point_count_and_dimensionality(
+        self,
+        coordinate_type: AnnotationCoordinateTypeValues,
+    ) -> tuple[int, int]:
+        if (
+            hasattr(self, 'CommonZCoordinateValue') or
+            coordinate_type == AnnotationCoordinateTypeValues.SCOORD
+        ):
+            dim = 2
+        else:
+            dim = 3
+        try:
+            data = self.DoublePointCoordinatesData
+            itemsize = 8
+        except AttributeError:
+            data = self.PointCoordinatesData
+            itemsize = 4
+        return len(data) // (itemsize * dim), dim
+
+    def _convert_legacy_point_indices(
+        self,
+        coordinate_type: AnnotationCoordinateTypeValues,
+    ) -> None:
+        """Rewrite a value-based index list as a point-based one in place."""
+        number_of_points, dim = self._get_point_count_and_dimensionality(
+            coordinate_type
+        )
+        # Raw (legacy) values, converted to zero-based point offsets
+        raw = np.frombuffer(
+            self.LongPrimitivePointIndexList,
+            dtype=np.uint32
+        ).astype(np.int64) - 1
+        if raw[-1] >= number_of_points * dim or np.any(raw % dim != 0):
+            raise ValueError(
+                'Long Primitive Point Index List cannot be interpreted as '
+                'a legacy encoding.'
+            )
+        self.LongPrimitivePointIndexList = (
+            (raw // dim) + 1
+        ).astype(np.uint32).tobytes()
+        self._graphic_data = {}
 
     @classmethod
     def from_dataset(
