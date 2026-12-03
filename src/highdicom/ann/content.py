@@ -446,9 +446,9 @@ class AnnotationGroup(Dataset):
             # One-based index of the first point (coordinate tuple, not
             # individual coordinate value) of each annotation
             spans = [item.shape[0] for item in graphic_data]
-            point_indices = np.cumsum(spans, dtype=np.int32) + 1
+            point_indices = np.cumsum(spans, dtype=np.uint32) + 1
             point_indices = np.concatenate([
-                np.array([1], dtype=np.int32),
+                np.array([1], dtype=np.uint32),
                 point_indices[:-1]
             ])
             self.LongPrimitivePointIndexList = point_indices.tobytes()
@@ -805,7 +805,7 @@ class AnnotationGroup(Dataset):
         """
         offsets = np.frombuffer(
             self.LongPrimitivePointIndexList,
-            dtype=np.int32
+            dtype=np.uint32
         ).astype(np.int64) - 1
 
         if len(offsets) == 0 or offsets[0] != 0:
@@ -823,11 +823,11 @@ class AnnotationGroup(Dataset):
             # Not a valid point index. Check whether the values index
             # coordinate values instead (legacy encoding).
             if (
-                np.all(offsets % stored_coordinate_dimensionality == 0) and
                 (
                     offsets[-1] <
                     number_of_points * stored_coordinate_dimensionality
-                )
+                ) and
+                np.all(offsets % stored_coordinate_dimensionality == 0)
             ):
                 warnings.warn(
                     'Values of Long Primitive Point Index List appear to '
