@@ -1327,6 +1327,19 @@ def _add_softcopy_voi_lut_attributes(
     dataset.SoftcopyVOILUTSequence = voi_lut_transformations
 
 
+def _hashable_lut_data(item: Dataset) -> bytes | tuple[int, ...]:
+    """Get the LUT Data of a VOI LUT Sequence item in a hashable form.
+
+    LUT Data has VR US or OW. pydicom returns US as a list of ints, which is
+    converted to a tuple, and OW as bytes, which are hashable already.
+
+    """
+    data = item.LUTData
+    if item['LUTData'].VR == 'US':
+        return tuple(data)
+    return data
+
+
 def _get_voi_lut_transformations(
     referenced_images: Sequence[Dataset]
 ) -> Sequence[SoftcopyVOILUTTransformation]:
@@ -1479,20 +1492,17 @@ def _get_voi_lut_transformations(
                 # Create a unique (hashable) identifier for this list of
                 # LUTs, such that images with identical LUTs are grouped
                 # into a single item
-                lut_id = []
-                for item in ref_im.VOILUTSequence:
-                    voi_lut = VOILUT.from_dataset(item)
-                    lut_id.append(
-                        (
-                            voi_lut.first_mapped_value,
-                            voi_lut.bits_per_entry,
-                            getattr(voi_lut, 'LUTExplanation', None),
-                            # LUT Data may have VR US or OW, so decode it
-                            # into a consistent representation
-                            voi_lut.lut_data.tobytes(),
-                        )
+                lut_id = tuple(
+                    (
+                        int(item.LUTDescriptor[0]),
+                        int(item.LUTDescriptor[1]),
+                        int(item.LUTDescriptor[2]),
+                        getattr(item, 'LUTExplanation', None),
+                        _hashable_lut_data(item),
                     )
-                by_lut[tuple(lut_id)].append(ref_im)
+                    for item in ref_im.VOILUTSequence
+                )
+                by_lut[lut_id].append(ref_im)
 
         for (width, center, exp, func), im_list in by_window.items():
             if len(im_list) == len(referenced_images):
@@ -1513,7 +1523,7 @@ def _get_voi_lut_transformations(
                 )
             )
 
-        for lut_id, im_list in by_lut.items():
+        for im_list in by_lut.values():
             if len(im_list) == len(referenced_images):
                 # All datasets included, no need to include the referenced
                 # images explicitly
@@ -1522,17 +1532,18 @@ def _get_voi_lut_transformations(
                 # Include specific references
                 refs_to_include = ReferencedImageSequence(im_list)
 
-            luts = [
-                VOILUT(
-                    first_mapped_value=fmv,
-                    lut_data=np.frombuffer(
-                        data,
-                        np.uint8 if ba == 8 else np.uint16
-                    ),
-                    lut_explanation=exp
+            # All images in the group have the same LUTs, so decode the LUT
+            # Data (VR US or OW, possibly padded) of the first one only
+            luts = []
+            for item in im_list[0].VOILUTSequence:
+                voi_lut = VOILUT.from_dataset(item)
+                luts.append(
+                    VOILUT(
+                        first_mapped_value=voi_lut.first_mapped_value,
+                        lut_data=voi_lut.lut_data,
+                        lut_explanation=getattr(item, 'LUTExplanation', None),
+                    )
                 )
-                for (fmv, ba, exp, data) in lut_id
-            ]
             transformations.append(
                 SoftcopyVOILUTTransformation(
                     referenced_images=refs_to_include,

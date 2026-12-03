@@ -1665,6 +1665,53 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
         assert luts[0].LUTDescriptor == [3, 0, 8]
         np.testing.assert_array_equal(luts[0].lut_data, [2, 3, 4])
 
+    def test_construction_with_copy_voi_lut_data_8bit_padded_distinct(self):
+        file_path = Path(__file__)
+        data_dir = file_path.parent.parent.joinpath('data')
+        # This file has no VOI LUT info
+        ct_im = dcmread(data_dir / 'test_files/ct_image.dcm')
+        ct_ims = []
+        for i in range(2):
+            im = deepcopy(ct_im)
+            im.SOPInstanceUID = UID(f'1.2.3.4.{i}')
+            ct_ims.append(im)
+        # A padded 3-entry LUT and a 4-entry LUT ending in 0 have the same
+        # LUT Data bytes, but are different LUTs
+        lut = VOILUT(0, np.array([2, 3, 4], np.uint8))
+        lut.LUTData = lut.LUTData + b'\x00'
+        ct_ims[0].VOILUTSequence = [lut]
+        ct_ims[1].VOILUTSequence = [
+            VOILUT(0, np.array([2, 3, 4, 0], np.uint8)),
+        ]
+        assert (
+            ct_ims[0].VOILUTSequence[0].LUTData ==
+            ct_ims[1].VOILUTSequence[0].LUTData
+        )
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=ct_ims,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        assert len(gsps.SoftcopyVOILUTSequence) == 2
+        luts = [
+            item.VOILUTSequence[0] for item in gsps.SoftcopyVOILUTSequence
+        ]
+        assert luts[0].LUTDescriptor == [3, 0, 8]
+        np.testing.assert_array_equal(luts[0].lut_data, [2, 3, 4])
+        assert luts[1].LUTDescriptor == [4, 0, 8]
+        np.testing.assert_array_equal(luts[1].lut_data, [2, 3, 4, 0])
+
     def test_construction_with_copy_voi_lut_multiframe(self):
         gsps = GrayscaleSoftcopyPresentationState(
             referenced_images=[self._ct_multiframe],
