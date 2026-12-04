@@ -3,6 +3,7 @@ from collections import defaultdict
 from copy import deepcopy
 from operator import eq
 from os import PathLike
+import warnings
 from typing import (
     Any,
     BinaryIO,
@@ -12,8 +13,10 @@ from collections.abc import Sequence
 from typing_extensions import Self
 
 import numpy as np
+from packaging.version import Version
 from pydicom.dataset import Dataset
 from pydicom.sr.coding import Code
+from pydicom.sr.codedict import codes
 from pydicom.uid import (
     ExplicitVRLittleEndian,
     ImplicitVRLittleEndian,
@@ -27,7 +30,11 @@ from highdicom.ann.enum import (
     GraphicTypeValues,
     PixelOriginInterpretationValues,
 )
-from highdicom.ann.content import AnnotatedPropertyType, AnnotationGroup
+from highdicom.ann.content import (
+    AnnotatedPropertyType,
+    AnnotationGroup,
+    _PointIndexEncoding,
+)
 from highdicom.content import (
     _add_content_information,
     ContentCreatorIdentificationCodeSequence,
@@ -36,6 +43,7 @@ from highdicom.base import SOPClass, _check_little_endian
 from highdicom.base_content import ContributingEquipment
 from highdicom.io import _wrapped_dcmread
 from highdicom.sr.coding import CodedConcept, codes_equal
+from highdicom.version import __version__
 
 
 class MicroscopyBulkSimpleAnnotations(SOPClass):
@@ -440,6 +448,180 @@ class MicroscopyBulkSimpleAnnotations(SOPClass):
         return AnnotationCoordinateTypeValues(
             self.AnnotationCoordinateType
         )
+
+    def fix_legacy_point_indices(
+        self,
+        series_instance_uid: str | None = None,
+        sop_instance_uid: str | None = None,
+        force: bool = False,
+    ) -> Self:
+        """Correct the encoding of Long Primitive Point Index List.
+
+        Versions of highdicom before 0.30.0 encoded the Long Primitive Point
+        Index List (0066,0040) of annotation groups with Graphic Type POLYGON
+        or POLYLINE as indices of individual coordinate values, rather than
+        indices of points (coordinate tuples) as required by the standard. See
+        :ref:`ann-point-index-list` for details.
+
+        This method returns a copy of the object in which any such legacy
+        encodings have been corrected. The original object is unchanged.
+
+        The decision whether to correct the object is made once, considering
+        all annotation groups that use a Long Primitive Point Index List, and
+        then applied to all of them. If the values of any group can only be
+        interpreted using the legacy encoding, all groups are corrected. If the
+        values of any group can only be interpreted as correct point indices,
+        the object is returned unchanged (and `force=True` raises a
+        ``ValueError``). If the
+        values of every group are valid under both encodings, the correct
+        encoding cannot be determined from the values alone. In this case the
+        object is corrected only if it was created by a highdicom version
+        older than 0.30.0, as determined from the Contributing Equipment
+        Sequence or the file meta information (see
+        :meth:`highdicom.SOPClass.get_highdicom_version`). If the version
+        cannot be determined or is newer, the object is left unchanged and a
+        warning is issued, unless `force` is True.
+
+        It is recommended in most situations to use new UIDs for the new object
+        by providing ``series_instance_uid`` and ``sop_instance_uid``
+        parameters.
+
+        Parameters
+        ----------
+        series_instance_uid: str | None, optional
+            Series Instance UID to give the corrected object if correction is
+            performed. If None, the existing value is retained. If no
+            correction is performed, the returned object has the original
+            Series Instance UID regardless of the value passed to this
+            parameter.
+        sop_instance_uid: str | None, optional
+            SOP Instance UID to give the corrected object. If None, the
+            existing value is retained. Since the content of the object is
+            modified, a new UID should normally be provided. If no
+            correction is performed, the returned object has the original
+            SOP Instance UID regardless of the value passed to this
+            parameter.
+        force: bool, optional
+            Correct the object if the encoding of all groups is ambiguous,
+            regardless of the version of highdicom that created the object.
+            Use only if you know the object was encoded with the legacy
+            encoding. A ``ValueError`` is raised if `force` is True and any
+            group unambiguously uses the correct encoding.
+
+        Returns
+        -------
+        highdicom.ann.MicroscopyBulkSimpleAnnotations
+            Copy of the object with corrected encoding.
+
+        """
+        if (series_instance_uid is None) != (sop_instance_uid is None):
+            raise TypeError(
+                "Both 'series_instance_uid' and 'sop_instance_uid' must "
+                "be provided if either one is provided."
+            )
+
+        fixed = deepcopy(self)
+        coordinate_type = self.annotation_coordinate_type
+
+        created_with_legacy = None
+        highdicom_version_used = self.get_highdicom_version()
+        if highdicom_version_used is not None:
+            created_with_legacy = highdicom_version_used < Version('0.30.0')
+
+        # The decision is made once for the whole object, considering every
+        # group that uses a Long Primitive Point Index List, since all groups
+        # of an object were encoded by the same software
+        encodings = {
+            group.number: group._get_point_index_encoding(coordinate_type)
+            for group in fixed.AnnotationGroupSequence
+        }
+        groups_to_check = [
+            group for group in fixed.AnnotationGroupSequence
+            if encodings[group.number] is not None
+        ]
+        # An encoding that is VALID for a group with a single annotation
+        # ([1]) is the same under both encodings, so is not informative
+        has_legacy = any(
+            encodings[g.number] == _PointIndexEncoding.LEGACY
+            for g in groups_to_check
+        )
+        has_valid = any(
+            encodings[g.number] == _PointIndexEncoding.VALID and
+            g.number_of_annotations > 1
+            for g in groups_to_check
+        )
+        has_ambiguous = any(
+            encodings[g.number] == _PointIndexEncoding.AMBIGUOUS
+            for g in groups_to_check
+        )
+
+        if has_legacy and has_valid:
+            raise ValueError(
+                'Annotation groups of this object use inconsistent encodings '
+                'of the Long Primitive Point Index List: some groups '
+                'unambiguously use the legacy encoding and others '
+                'unambiguously use the correct encoding. The object cannot '
+                'be corrected automatically.'
+            )
+
+        if force and has_valid:
+            raise ValueError(
+                "Cannot use 'force=True': at least one annotation group "
+                'unambiguously uses the correct encoding of the Long '
+                'Primitive Point Index List.'
+            )
+
+        if has_legacy:
+            # Unambiguous evidence of the legacy encoding in at least one
+            # group, so apply to all groups
+            fix_all = True
+        elif has_valid:
+            # Unambiguous evidence that the object is correct, so any
+            # ambiguous groups are also assumed to be correct
+            fix_all = False
+        elif has_ambiguous:
+            fix_all = bool(force or created_with_legacy)
+            if not fix_all:
+                warnings.warn(
+                    'The encoding of the Long Primitive Point Index List '
+                    'cannot be determined from its values and the object was '
+                    'not created by a version of highdicom before 0.30.0 (or '
+                    'this could not be determined). The object has not been '
+                    'modified. Use force=True to correct it anyway.',
+                    UserWarning,
+                )
+        else:
+            fix_all = False
+
+        if fix_all:
+            for group in groups_to_check:
+                group._convert_legacy_point_indices(coordinate_type)
+
+        if fix_all:
+            # Record the modification so that the corrected object is not
+            # mistaken for a legacy one when ambiguous
+            equipment = list(fixed.get('ContributingEquipmentSequence', []))
+            equipment.append(
+                ContributingEquipment.for_highdicom(
+                    purpose_of_reference=codes.DCM.ModifyingEquipment
+                )
+            )
+            fixed.ContributingEquipmentSequence = equipment
+            if hasattr(fixed, 'file_meta'):
+                fixed.file_meta.ImplementationVersionName = (
+                    f'highdicom{__version__}'
+                )
+
+            if series_instance_uid is not None:
+                fixed.SeriesInstanceUID = str(UID(series_instance_uid))
+            if sop_instance_uid is not None:
+                fixed.SOPInstanceUID = str(UID(sop_instance_uid))
+                if hasattr(fixed, 'file_meta'):
+                    fixed.file_meta.MediaStorageSOPInstanceUID = UID(
+                        sop_instance_uid
+                    )
+
+        return fixed
 
     @classmethod
     def from_dataset(

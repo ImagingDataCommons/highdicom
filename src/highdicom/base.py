@@ -3,6 +3,7 @@ import datetime
 from io import BytesIO
 from collections.abc import Sequence
 
+from packaging.version import InvalidVersion, Version
 from pydicom.datadict import tag_for_keyword
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.filewriter import write_file_meta_info
@@ -348,6 +349,55 @@ class SOPClass(Dataset):
     def transfer_syntax_uid(self) -> UID:
         """highdicom.UID: TransferSyntaxUID."""
         return UID(self.file_meta.TransferSyntaxUID)
+
+    def get_highdicom_version(self) -> Version | None:
+        """Get the version of highdicom that created this instance.
+
+        The version is determined from the Contributing Equipment Sequence
+        (included by highdicom since version 0.26.0) if possible, otherwise
+        from the Implementation Version Name in the file meta information
+        (always included by highdicom, but absent if the dataset was not read
+        from a file). If the Contributing Equipment Sequence contains several
+        items describing highdicom, the newest version is returned.
+
+        Returns
+        -------
+        packaging.version.Version | None
+            Version of highdicom that created or last modified the instance, or
+            ``None`` if it cannot be determined (e.g. the instance was not
+            created by highdicom).
+
+        """
+        versions = []
+        for item in self.get('ContributingEquipmentSequence', []):
+            if item.get('ManufacturerModelName') != 'highdicom':
+                continue
+            software_versions = item.get('SoftwareVersions')
+            if software_versions is None:
+                continue
+            if isinstance(software_versions, str):
+                software_versions = [software_versions]
+            for v in software_versions:
+                try:
+                    versions.append(Version(str(v)))
+                except InvalidVersion:
+                    pass
+
+        if len(versions) > 0:
+            return max(versions)
+
+        file_meta = getattr(self, 'file_meta', None)
+        name = (
+            file_meta.get('ImplementationVersionName')
+            if file_meta is not None else None
+        )
+        if name is not None and str(name).startswith('highdicom'):
+            try:
+                return Version(str(name)[len('highdicom'):])
+            except InvalidVersion:
+                pass
+
+        return None
 
     def _copy_attribute(
         self,

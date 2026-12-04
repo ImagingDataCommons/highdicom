@@ -1,9 +1,11 @@
 import unittest
+import warnings
 from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 import pytest
+from packaging.version import Version
 from pydicom.dataset import Dataset
 from pydicom.filereader import dcmread
 from pydicom.sr.codedict import codes
@@ -25,6 +27,7 @@ from highdicom.content import AlgorithmIdentificationSequence
 from highdicom.color import CIELabColor
 from highdicom.sr.coding import CodedConcept
 from highdicom.uid import UID
+from highdicom.version import __version__
 
 from tests.utils import write_and_read_dataset
 
@@ -601,6 +604,136 @@ class TestAnnotationGroup(unittest.TestCase):
             )
 
 
+class TestAnnotationGroupPointIndexList:
+
+    # First annotation has 4 points, second has 3 points
+    _graphic_data_2d = [
+        np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        np.array([[20.0, 20.0], [30.0, 20.0], [25.0, 30.0]]),
+    ]
+    _graphic_data_3d_common_z = [
+        np.array([
+            [0.0, 0.0, 5.0],
+            [10.0, 0.0, 5.0],
+            [10.0, 10.0, 5.0],
+            [0.0, 10.0, 5.0],
+        ]),
+        np.array([[20.0, 20.0, 5.0], [30.0, 20.0, 5.0], [25.0, 30.0, 5.0]]),
+    ]
+    _graphic_data_3d = [
+        np.array([
+            [0.0, 0.0, 1.0],
+            [10.0, 0.0, 2.0],
+            [10.0, 10.0, 3.0],
+            [0.0, 10.0, 4.0],
+        ]),
+        np.array([[20.0, 20.0, 1.0], [30.0, 20.0, 1.0], [25.0, 30.0, 1.0]]),
+    ]
+
+    @staticmethod
+    def _create_group(graphic_data, graphic_type=GraphicTypeValues.POLYGON):
+        return AnnotationGroup(
+            number=1,
+            uid=UID(),
+            label='foo',
+            annotated_property_category=codes.SCT.MorphologicallyAbnormalStructure,  # noqa: E501
+            annotated_property_type=codes.SCT.Neoplasm,
+            graphic_type=graphic_type,
+            graphic_data=graphic_data,
+            algorithm_type=AnnotationGroupGenerationTypeValues.MANUAL,
+        )
+
+    @staticmethod
+    def _reread(group):
+        return AnnotationGroup.from_dataset(Dataset(group))
+
+    @pytest.mark.parametrize(
+        'graphic_data,coordinate_type,stored_dimensionality',
+        [
+            (_graphic_data_2d, '2D', 2),
+            (_graphic_data_3d_common_z, '3D', 2),
+            (_graphic_data_3d, '3D', 3),
+        ]
+    )
+    @pytest.mark.parametrize(
+        'graphic_type',
+        [GraphicTypeValues.POLYGON, GraphicTypeValues.POLYLINE]
+    )
+    def test_encoding(
+        self,
+        graphic_data,
+        coordinate_type,
+        stored_dimensionality,
+        graphic_type,
+    ):
+        group = self._create_group(graphic_data, graphic_type)
+
+        # Values index points (coordinate tuples), not coordinate values,
+        # irrespective of the number of values stored per point
+        point_indices = np.frombuffer(
+            group.LongPrimitivePointIndexList,
+            dtype=np.int32
+        )
+        np.testing.assert_array_equal(point_indices, [1, 5])
+
+        coordinates = np.frombuffer(
+            group.DoublePointCoordinatesData,
+            dtype=np.float64
+        )
+        assert coordinates.size == 7 * stored_dimensionality
+
+        decoded = self._reread(group).get_graphic_data(coordinate_type)
+        assert len(decoded) == len(graphic_data)
+        for retrieved, expected in zip(decoded, graphic_data):
+            np.testing.assert_array_equal(retrieved, expected)
+
+    @pytest.mark.parametrize(
+        'graphic_data,coordinate_type,legacy_point_indices',
+        [
+            (_graphic_data_2d, '2D', [1, 9]),
+            (_graphic_data_3d_common_z, '3D', [1, 9]),
+            (_graphic_data_3d, '3D', [1, 13]),
+        ]
+    )
+    def test_decoding_legacy_encoding(
+        self,
+        graphic_data,
+        coordinate_type,
+        legacy_point_indices,
+    ):
+        group = self._create_group(graphic_data)
+        group.LongPrimitivePointIndexList = np.array(
+            legacy_point_indices,
+            dtype=np.int32
+        ).tobytes()
+
+        with pytest.warns(UserWarning, match='Long Primitive Point Index'):
+            decoded = self._reread(group).get_graphic_data(coordinate_type)
+
+        assert len(decoded) == len(graphic_data)
+        for retrieved, expected in zip(decoded, graphic_data):
+            np.testing.assert_array_equal(retrieved, expected)
+
+    @pytest.mark.parametrize(
+        'point_indices',
+        [
+            [2, 5],   # does not start at 1
+            [1, 1],   # not strictly increasing
+            [1, 8],   # neither a valid point index nor value index
+            [1, 15],  # exceeds number of values
+        ]
+    )
+    def test_decoding_invalid(self, point_indices):
+        group = self._create_group(self._graphic_data_2d)
+        group.LongPrimitivePointIndexList = np.array(
+            point_indices,
+            dtype=np.int32
+        ).tobytes()
+
+        with pytest.raises(ValueError, match='Long Primitive Point Index'):
+            self._reread(group).get_graphic_data('2D')
+
+
 class TestMicroscopyBulkSimpleAnnotations:
 
     @pytest.fixture(autouse=True)
@@ -966,3 +1099,412 @@ class TestMicroscopyBulkSimpleAnnotations:
             )
         group = annotations.get_annotation_group(number=3)
         assert len(group.annotated_property_type.modifiers) == 2
+
+
+class TestFixLegacyPointIndices:
+
+    # 2D polylines of 2 and 4 points: legacy [1, 5] is also a valid point
+    # index list (ambiguous), correct is [1, 3]
+    _ambiguous_data = [
+        np.array([[0.0, 0.0], [1.0, 1.0]]),
+        np.array([[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 6.0]]),
+    ]
+    # polygons of 4 and 3 points: legacy [1, 9] is unambiguous
+    _unambiguous_data = [
+        np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        np.array([[20.0, 20.0], [30.0, 20.0], [25.0, 30.0]]),
+    ]
+
+    @pytest.fixture(autouse=True)
+    def setUp(self):
+        data_dir = Path(__file__).parent.parent.joinpath('data')
+        self._sm_image = dcmread(
+            str(data_dir.joinpath('test_files', 'sm_image.dcm'))
+        )
+
+    def _create(
+        self,
+        graphic_data,
+        graphic_type,
+        version,
+        legacy_indices,
+        coordinate_type='2D',
+    ):
+        """Create an object that looks like it was made by `version`."""
+        groups = [
+            AnnotationGroup(
+                number=1,
+                uid=UID(),
+                label='foo',
+                annotated_property_category=codes.SCT.MorphologicallyAbnormalStructure,  # noqa: E501
+                annotated_property_type=codes.SCT.Neoplasm,
+                graphic_type=graphic_type,
+                graphic_data=graphic_data,
+                algorithm_type=AnnotationGroupGenerationTypeValues.MANUAL,
+            ),
+        ]
+        ann = MicroscopyBulkSimpleAnnotations(
+            source_images=[self._sm_image],
+            annotation_coordinate_type=coordinate_type,
+            annotation_groups=groups,
+            series_instance_uid=UID(),
+            series_number=2,
+            sop_instance_uid=UID(),
+            instance_number=1,
+            manufacturer='highdicom',
+            manufacturer_model_name='test',
+            software_versions='0.1.0rc',
+            device_serial_number='XYZ'
+        )
+        if legacy_indices is not None:
+            ann.AnnotationGroupSequence[0].LongPrimitivePointIndexList = (
+                np.array(legacy_indices, dtype=np.uint32).tobytes()
+            )
+        if version is None:
+            del ann.ContributingEquipmentSequence
+            del ann.file_meta.ImplementationVersionName
+        else:
+            for item in ann.ContributingEquipmentSequence:
+                if item.ManufacturerModelName == 'highdicom':
+                    item.SoftwareVersions = version
+            ann.file_meta.ImplementationVersionName = f'highdicom{version}'
+        return write_and_read_dataset_as_ann(ann)
+
+    @staticmethod
+    def _raw(ann):
+        return np.frombuffer(
+            ann.AnnotationGroupSequence[0].LongPrimitivePointIndexList,
+            dtype=np.uint32,
+        ).tolist()
+
+    def test_unambiguous_legacy(self):
+        ann = self._create(
+            self._unambiguous_data, GraphicTypeValues.POLYGON, '0.27.0',
+            [1, 9],
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == [1, 5]
+        assert self._raw(ann) == [1, 9]  # original untouched
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            data = fixed.get_annotation_group(1).get_graphic_data('2D')
+        for a, b in zip(data, self._unambiguous_data):
+            np.testing.assert_array_equal(a, b)
+
+    def test_already_correct(self):
+        # correct values [1, 4] are unambiguously point indices
+        ann = self._create(
+            self._unambiguous_data[::-1], GraphicTypeValues.POLYGON, '0.27.0',
+            None,
+        )
+        assert self._raw(ann) == [1, 4]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert self._raw(ann.fix_legacy_point_indices()) == [1, 4]
+
+    def test_non_polygon_untouched(self):
+        # Only POLYGON and POLYLINE require any fixes
+        ann = self._create(
+            [np.array([[0.0, 0.0]]), np.array([[1.0, 1.0]])],
+            GraphicTypeValues.POINT, '0.27.0', None,
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert not hasattr(
+            fixed.AnnotationGroupSequence[0],
+            'LongPrimitivePointIndexList'
+        )
+
+    @pytest.mark.parametrize('version', ['0.27.0', '0.20.0'])
+    def test_ambiguous_old_version(self, version):
+        # 0.20.0 has no contrbtuing equipment sequence in reality, but the file
+        # meta fallback is tested separately below
+        ann = self._create(
+            self._ambiguous_data, GraphicTypeValues.POLYLINE, version,
+            [1, 5],
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == [1, 3]
+
+    def test_ambiguous_old_version_file_meta_only(self):
+        ann = self._create(
+            self._ambiguous_data, GraphicTypeValues.POLYLINE, '0.25.0',
+            [1, 5],
+        )
+        del ann.ContributingEquipmentSequence
+        assert ann.get_highdicom_version() == Version('0.25.0')
+        assert self._raw(ann.fix_legacy_point_indices()) == [1, 3]
+
+    @pytest.mark.parametrize('version', ['0.30.0', None])
+    def test_ambiguous_new_or_unknown_version(self, version):
+        ann = self._create(
+            self._ambiguous_data, GraphicTypeValues.POLYLINE, version,
+            None,
+        )
+        with pytest.warns(UserWarning, match='cannot be determined'):
+            fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == [1, 3]  # untouched (already correct)
+
+    def test_ambiguous_force(self):
+        ann = self._create(
+            self._ambiguous_data, GraphicTypeValues.POLYLINE, None,
+            [1, 5],
+        )
+        fixed = ann.fix_legacy_point_indices(force=True)
+        assert self._raw(fixed) == [1, 3]
+
+    def test_new_uids(self):
+        ann = self._create(
+            self._unambiguous_data, GraphicTypeValues.POLYGON, '0.27.0',
+            [1, 9],
+        )
+        series_uid, sop_uid = UID(), UID()
+        fixed = ann.fix_legacy_point_indices(
+            series_instance_uid=series_uid,
+            sop_instance_uid=sop_uid,
+        )
+        assert fixed.SeriesInstanceUID == series_uid
+        assert fixed.SOPInstanceUID == sop_uid
+        assert fixed.file_meta.MediaStorageSOPInstanceUID == sop_uid
+        assert ann.SOPInstanceUID != sop_uid
+
+    def test_fixed_marked_as_modified(self):
+        ann = self._create(
+            self._unambiguous_data, GraphicTypeValues.POLYGON, '0.27.0',
+            [1, 9],
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert fixed.file_meta.ImplementationVersionName == (
+            f'highdicom{__version__}'
+        )
+        assert len(fixed.ContributingEquipmentSequence) == (
+            len(ann.ContributingEquipmentSequence) + 1
+        )
+
+    def _create_two_groups(self, indices_1, indices_2, version='0.27.0'):
+        """A POLYGON and a POLYLINE group: data of 4 and 3 points, and of
+        2 and 4 points, with the given raw index lists."""
+        data = [self._unambiguous_data, self._ambiguous_data]
+        graphic_types = [
+            GraphicTypeValues.POLYGON,
+            GraphicTypeValues.POLYLINE,
+        ]
+        groups = [
+            AnnotationGroup(
+                number=i + 1,
+                uid=UID(),
+                label=f'g{i}',
+                annotated_property_category=codes.SCT.MorphologicallyAbnormalStructure,  # noqa: E501
+                annotated_property_type=codes.SCT.Neoplasm,
+                graphic_type=gt,
+                graphic_data=d,
+                algorithm_type=AnnotationGroupGenerationTypeValues.MANUAL,
+            )
+            for i, (d, gt) in enumerate(zip(data, graphic_types))
+        ]
+        for g, idx in zip(groups, [indices_1, indices_2]):
+            if idx is not None:
+                g.LongPrimitivePointIndexList = np.array(
+                    idx, dtype=np.uint32
+                ).tobytes()
+        ann = MicroscopyBulkSimpleAnnotations(
+            source_images=[self._sm_image],
+            annotation_coordinate_type='2D',
+            annotation_groups=groups,
+            series_instance_uid=UID(),
+            series_number=2,
+            sop_instance_uid=UID(),
+            instance_number=1,
+            manufacturer='highdicom',
+            manufacturer_model_name='test',
+            software_versions='0.1.0rc',
+            device_serial_number='XYZ'
+        )
+        for item in ann.ContributingEquipmentSequence:
+            if item.ManufacturerModelName == 'highdicom':
+                item.SoftwareVersions = version
+        ann.file_meta.ImplementationVersionName = f'highdicom{version}'
+        return write_and_read_dataset_as_ann(ann)
+
+    @staticmethod
+    def _raws(ann):
+        return [
+            np.frombuffer(
+                g.LongPrimitivePointIndexList, dtype=np.uint32
+            ).tolist()
+            for g in ann.AnnotationGroupSequence
+        ]
+
+    def test_legacy_group_fixes_ambiguous_group_too(self):
+        # group 1 unambiguously legacy, group 2 ambiguous: fix both, even
+        # for a new highdicom version
+        ann = self._create_two_groups([1, 9], [1, 5], version='0.31.0')
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raws(fixed) == [[1, 5], [1, 3]]
+
+    def test_valid_group_protects_ambiguous_group(self):
+        # group 1 unambiguously correct, group 2 ambiguous: change nothing,
+        # even for an old version or with force
+        # (raw values set directly so that group 1 is unambiguous)
+        ann = self._create_two_groups([1, 4], [1, 3], version='0.27.0')
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raws(fixed) == [[1, 4], [1, 3]]
+        with pytest.raises(ValueError, match='force'):
+            ann.fix_legacy_point_indices(force=True)
+
+    def test_inconsistent_groups(self):
+        ann = self._create_two_groups([1, 9], None, version='0.27.0')
+        ann.AnnotationGroupSequence[1].LongPrimitivePointIndexList = (
+            np.array([1, 4], dtype=np.uint32).tobytes()
+        )
+        with pytest.raises(ValueError, match='inconsistent'):
+            ann.fix_legacy_point_indices()
+
+    def test_all_ambiguous_old_version(self):
+        ann = self._create_two_groups([1, 5], [1, 5], version='0.27.0')
+        # second group's correct data is [1, 3] but raw is legacy [1, 5]
+        # group 1 is [1, 9]-legacy unambiguous normally; here we force
+        # group 1 raw to an ambiguous value to test file-level handling
+        ann.AnnotationGroupSequence[0].LongPrimitivePointIndexList = (
+            np.array([1, 5], dtype=np.uint32).tobytes()
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raws(fixed) == [[1, 3], [1, 3]]
+
+    # 3D data stored with three coordinate values per point
+    _unambiguous_data_3d = [
+        np.array([
+            [0.0, 0.0, 1.0],
+            [10.0, 0.0, 2.0],
+            [10.0, 10.0, 3.0],
+            [0.0, 10.0, 4.0],
+        ]),
+        np.array([[20.0, 20.0, 1.0], [30.0, 20.0, 1.0], [25.0, 30.0, 1.0]]),
+    ]
+    # polylines of 2 and 5 points: the legacy list [1, 7] is also a valid
+    # point index list (ambiguous), the correct list is [1, 3]
+    _ambiguous_data_3d = [
+        np.array([[0.0, 0.0, 1.0], [1.0, 1.0, 2.0]]),
+        np.array([
+            [5.0, 5.0, 1.0],
+            [6.0, 5.0, 2.0],
+            [6.0, 6.0, 3.0],
+            [5.0, 6.0, 4.0],
+            [4.0, 4.0, 5.0],
+        ]),
+    ]
+    # Same as the 2D data but with a shared z coordinate, so that only two
+    # coordinate values are stored per point
+    _unambiguous_data_common_z = [
+        np.hstack([d, np.full((len(d), 1), 5.0)])
+        for d in _unambiguous_data
+    ]
+    _ambiguous_data_common_z = [
+        np.hstack([d, np.full((len(d), 1), 5.0)])
+        for d in _ambiguous_data
+    ]
+
+    @staticmethod
+    def _assert_graphic_data(ann, expected):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            data = ann.get_annotation_group(1).get_graphic_data('3D')
+        assert len(data) == len(expected)
+        for a, b in zip(data, expected):
+            np.testing.assert_array_equal(a, b)
+
+    @pytest.mark.parametrize(
+        'data,legacy_indices,stored_dim',
+        [
+            ('_unambiguous_data_3d', [1, 13], 3),
+            ('_unambiguous_data_common_z', [1, 9], 2),
+        ]
+    )
+    def test_unambiguous_legacy_3d(self, data, legacy_indices, stored_dim):
+        data = getattr(self, data)
+        ann = self._create(
+            data, GraphicTypeValues.POLYGON, '0.27.0', legacy_indices,
+            coordinate_type='3D',
+        )
+        group = ann.AnnotationGroupSequence[0]
+        assert hasattr(group, 'CommonZCoordinateValue') == (stored_dim == 2)
+        assert self._raw(ann) == legacy_indices
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == [1, 5]
+        assert self._raw(ann) == legacy_indices  # original untouched
+        self._assert_graphic_data(fixed, data)
+
+    @pytest.mark.parametrize(
+        'data,legacy_indices,correct_indices',
+        [
+            ('_ambiguous_data_3d', [1, 7], [1, 3]),
+            ('_ambiguous_data_common_z', [1, 5], [1, 3]),
+        ]
+    )
+    def test_ambiguous_old_version_3d(
+        self,
+        data,
+        legacy_indices,
+        correct_indices,
+    ):
+        data = getattr(self, data)
+        ann = self._create(
+            data, GraphicTypeValues.POLYLINE, '0.27.0', legacy_indices,
+            coordinate_type='3D',
+        )
+        fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == correct_indices
+        self._assert_graphic_data(fixed, data)
+
+    @pytest.mark.parametrize(
+        'data,legacy_indices,correct_indices',
+        [
+            ('_ambiguous_data_3d', [1, 7], [1, 3]),
+            ('_ambiguous_data_common_z', [1, 5], [1, 3]),
+        ]
+    )
+    def test_ambiguous_new_version_3d(
+        self,
+        data,
+        legacy_indices,
+        correct_indices,
+    ):
+        data = getattr(self, data)
+        # Without information about the version, ambiguous data is left
+        # alone with a warning, unless forced
+        ann = self._create(
+            data, GraphicTypeValues.POLYLINE, '0.31.0', legacy_indices,
+            coordinate_type='3D',
+        )
+        with pytest.warns(UserWarning, match='cannot be determined'):
+            fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == legacy_indices
+
+        fixed = ann.fix_legacy_point_indices(force=True)
+        assert self._raw(fixed) == correct_indices
+        self._assert_graphic_data(fixed, data)
+
+    @pytest.mark.parametrize(
+        'data',
+        ['_unambiguous_data_3d', '_unambiguous_data_common_z']
+    )
+    def test_already_correct_3d(self, data):
+        # Correct list [1, 5] is unambiguous for 3D data with 3 stored values
+        # per point, but ambiguous for common-z data with 2
+        data = getattr(self, data)
+        ann = self._create(
+            data, GraphicTypeValues.POLYGON, '0.31.0', None,
+            coordinate_type='3D',
+        )
+        assert self._raw(ann) == [1, 5]
+        with warnings.catch_warnings():
+            # the common-z case is ambiguous, so warns
+            warnings.simplefilter('ignore')
+            fixed = ann.fix_legacy_point_indices()
+        assert self._raw(fixed) == [1, 5]
+        self._assert_graphic_data(fixed, data)
+
+
+def write_and_read_dataset_as_ann(ann):
+    return MicroscopyBulkSimpleAnnotations.from_dataset(
+        write_and_read_dataset(ann)
+    )

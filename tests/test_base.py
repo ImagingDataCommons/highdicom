@@ -3,6 +3,7 @@ import re
 import pytest
 import unittest
 
+from packaging.version import Version
 from pydicom import dcmread
 from pydicom.dataset import Dataset
 from pydicom.uid import (
@@ -11,10 +12,12 @@ from pydicom.uid import (
     ImplicitVRLittleEndian,
 )
 from pydicom.data import get_testdata_file
-from highdicom import SOPClass, UID
+from pydicom.sr.codedict import codes
+from highdicom import SOPClass, UID, ContributingEquipment
 from highdicom.coding_schemes import CodingSchemeIdentificationItem
 from highdicom.base import _check_little_endian
 from highdicom.enum import SpecificCharacterSetValues
+from highdicom.version import __version__
 
 
 class TestBase(unittest.TestCase):
@@ -467,3 +470,56 @@ class TestEndianCheck(unittest.TestCase):
         ds = dcmread(get_testdata_file('MR_small_bigendian.dcm'))
         with pytest.raises(ValueError):
             _check_little_endian(ds)
+
+
+def _make_test_object():
+    obj = SOPClass(
+        study_instance_uid=UID(),
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        sop_class_uid='1.2.840.10008.5.1.4.1.1.88.33',
+        instance_number=1,
+        modality='OT',
+        manufacturer='m',
+    )
+    obj._add_contributing_equipment()
+    return obj
+
+
+def test_current_version():
+    assert _make_test_object().get_highdicom_version() == Version(__version__)
+
+
+def test_file_meta_only():
+    ds = _make_test_object()
+    del ds.ContributingEquipmentSequence
+
+    ds.file_meta.ImplementationVersionName = 'highdicom0.22.0'
+    deduced_version = ds.get_highdicom_version()
+    assert isinstance(deduced_version, Version)
+    assert deduced_version == Version('0.22.0')
+    assert deduced_version < Version('0.30.0')
+    assert not deduced_version < Version('0.22.0')
+
+
+def test_newest_equipment_wins():
+    ds = _make_test_object()
+    items = [
+        ContributingEquipment(
+            manufacturer='x',
+            purpose_of_reference=codes.DCM.ProcessingEquipment,
+            manufacturer_model_name='highdicom',
+            software_versions=v,
+        )
+        for v in ['0.26.0', '0.31.0', '0.27.0']
+    ]
+    ds.ContributingEquipmentSequence = items
+    assert ds.get_highdicom_version() == Version('0.31.0')
+
+
+def test_unknown():
+    ds = _make_test_object()
+    del ds.ContributingEquipmentSequence
+    del ds.file_meta.ImplementationVersionName
+    assert ds.get_highdicom_version() is None

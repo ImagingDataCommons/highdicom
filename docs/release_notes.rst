@@ -407,3 +407,55 @@ Note that the new defaults are more permissive for rounding error in
 individual positions and spacings, but the far-end alignment check may reject
 large volumes with slightly inexact spacings that were previously accepted. If
 this occurs, increase ``position_tol``.
+
+.. _ann-point-index-list:
+
+Encoding of Long Primitive Point Index List in Microscopy Bulk Simple Annotations
+---------------------------------------------------------------------------------
+
+Before version 0.30.0, highdicom encoded the *Long Primitive Point Index List*
+(0066,0040) in :class:`highdicom.ann.AnnotationGroup` objects with Graphic Type
+of POLYGON or POLYLINE incorrectly. Specifically it stored (one-based) indices
+of the annotations treating the *Point Coordinate Data* as a list of scalar
+values whereas the standard states that it should store (one-based) indices
+that treat *Point Coordinate Data* as a list of coordinate tuples of 2 or 3
+scalar values, as appropriate. For example, for two 2D polygons where the first
+has 4 points, the correct value of *Long Primitive Point Index List* is ``[1,
+5]``, whereas earlier versions of highdicom wrote ``[1, 9]``. Due to the
+confusion caused on this point, a correction proposal, [CP
+2683](https://www.dclunie.com/dicom-status/status.html#CP2683 is under
+consideration by the DICOM Standards Committee as of the time of writing
+(December 2026).
+
+As of version 0.30.0, newly created annotation groups use the correct encoding,
+however many objects created with earlier versions will be wrong. When reading,
+:meth:`highdicom.ann.AnnotationGroup.get_graphic_data()` first tries to
+interpret the data assuming it has been encoded correctly. If that fails
+because it finds indices that are too high to be interpreted as point indices,
+it will fall back to attempting to interpret the data using the old, incorrect,
+encoding and issue a warning pointing to this section of the release notes.
+However, this is a heuristic test that cannot succeed in all situations.
+
+We strongly suggest that users correct any existing annotation objects to use
+the correct encoding and apologize for inconvenience caused. The method
+:meth:`highdicom.ann.MicroscopyBulkSimpleAnnotations.fix_legacy_point_indices`
+returns a corrected copy of an existing object:
+
+.. code-block:: python
+
+   import highdicom as hd
+
+   ann = hd.ann.annread("old_annotations.dcm")
+   fixed = ann.fix_legacy_point_indices(
+       series_instance_uid=hd.UID(),
+       sop_instance_uid=hd.UID(),
+   )
+   fixed.save_as("fixed_annotations.dcm")
+
+Some encodings are valid under both interpretations, so cannot be identified
+from the values alone. For these, the method checks whether the object was
+created by a version of highdicom before 0.30.0 (using the Contributing
+Equipment Sequence or the file meta information) and corrects it only if so.
+Pass ``force=True`` to correct such ambiguous encodings regardless.
+
+See `issue #466 <https://github.com/ImagingDataCommons/highdicom/issues/466>`_.
