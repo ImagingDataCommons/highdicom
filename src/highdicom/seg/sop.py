@@ -56,7 +56,7 @@ from highdicom.seg.enum import (
     SegmentAlgorithmTypeValues,
 )
 from highdicom.seg.utils import iter_segments
-from highdicom.spatial import _DEFAULT_EQUALITY_TOLERANCE
+from highdicom.spatial import _DEFAULT_PERPENDICULAR_TOLERANCE
 from highdicom.sr.coding import CodedConcept, codes_equal
 from highdicom.volume import (
     ChannelDescriptor,
@@ -3664,7 +3664,9 @@ class Segmentation(_Image):
         rtol: float | None = None,
         atol: float | None = None,
         perpendicular_tol: float | None = None,
-        match_tol: float = _DEFAULT_EQUALITY_TOLERANCE,
+        match_spacing_tol: float = 1e-3,
+        match_position_tol: float = 1e-2,
+        match_parallel_tol: float = _DEFAULT_PERPENDICULAR_TOLERANCE,
     ) -> Volume:
         """Get a volume with a given geometry from the segmentation.
 
@@ -3750,11 +3752,22 @@ class Segmentation(_Image):
             stacking is considered perpendicular if the dot product of its unit
             vector with the slice normal is within ``perpendicular_tol`` of
             1.00. If ``None``, the default value of ``1e-3`` is used.
-        match_tol: float, optional
-            Absolute tolerance used to determine equality of affine matrices
-            when determining whether the image geometry can be manipulated via
-            padding, cropping, flipping, and transposition to give the
-            requested geometry. If None, affine matrices must match exactly.
+        match_spacing_tol: float, optional
+            Relative tolerance on the ratio of voxel spacings between the two
+            geometries along each axis, used when determining whether the image
+            geometry can be manipulated via padding, cropping, flipping, and
+            transposition to give the requested geometry. The ratio must be
+            within ``match_spacing_tol * n`` of the nearest integer ``n``. See
+            :meth:`highdicom.Volume.match_geometry`.
+        match_position_tol: float, optional
+            Tolerance on the translation between the two geometries along each
+            axis, expressed as a fraction of a voxel. The same tolerance is
+            applied to the misalignment at the far end of the target grid. See
+            :meth:`highdicom.Volume.match_geometry`.
+        match_parallel_tol: float, optional
+            Tolerance used when deciding whether direction vectors of the two
+            geometries are parallel. See
+            :meth:`highdicom.Volume.match_geometry`.
 
         Returns
         -------
@@ -3774,7 +3787,9 @@ class Segmentation(_Image):
             atol=atol,
             rtol=rtol,
             perpendicular_tol=perpendicular_tol,
-            match_tol=match_tol
+            match_spacing_tol=match_spacing_tol,
+            match_position_tol=match_position_tol,
+            match_parallel_tol=match_parallel_tol,
         )
 
         constant_value = self.get('PixelPaddingValue', 0)
@@ -3803,7 +3818,9 @@ class Segmentation(_Image):
             )
             .match_geometry(
                 geometry,
-                tol=match_tol,
+                spacing_tol=match_spacing_tol,
+                position_tol=match_position_tol,
+                parallel_tol=match_parallel_tol,
                 constant_value=constant_value,
             )
         )

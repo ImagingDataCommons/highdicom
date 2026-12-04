@@ -5388,7 +5388,6 @@ def _get_match_operations(
     spacing_tol: float = 1e-3,
     position_tol: float = 1e-2,
     parallel_tol: float = _DEFAULT_PERPENDICULAR_TOLERANCE,
-    tol: float | None = None,
 ) -> tuple[
     tuple[int, int, int] | None,
     tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None,
@@ -5419,8 +5418,6 @@ def _get_match_operations(
     parallel_tol: float, optional
         Tolerance used when deciding whether direction vectors of the two
         volumes are parallel.
-    tol: float | None, optional
-        If provided, overrides both ``spacing_tol`` and ``position_tol``.
 
     Returns
     -------
@@ -5439,10 +5436,6 @@ def _get_match_operations(
         If the geometries cannot be matched without resampling the array.
 
     """
-    if tol is not None:
-        spacing_tol = tol
-        position_tol = tol
-
     if (
         a.frame_of_reference_uid is not None and
         b.frame_of_reference_uid is not None and
