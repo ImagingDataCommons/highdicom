@@ -3808,6 +3808,7 @@ class Segmentation(_Image):
                 combine_segments=combine_segments,
                 relabel=relabel,
                 rescale_fractional=rescale_fractional,
+                skip_overlap_checks=skip_overlap_checks,
                 allow_missing_positions=allow_missing_positions,
                 apply_palette_color_lut=apply_palette_color_lut,
                 apply_icc_profile=apply_icc_profile,
@@ -3846,7 +3847,7 @@ class Segmentation(_Image):
 
         Importantly, only required frames will be accessed. For multiframe
         segmentations where the requested volume is much smaller than the full
-        volume contained within the segentation, this can therefore be much
+        volume contained within the segmentation, this can therefore be much
         more efficient than retrieving the full volume and resampling it to
         match the requested geometry.
 
@@ -3926,7 +3927,7 @@ class Segmentation(_Image):
         Returns
         -------
         highdicom.Volume:
-            Volume resampled from the segentation with the requested geometry.
+            Volume resampled from the segmentation with the requested geometry.
 
         """
         image_geometry = self._get_volume_geometry(
@@ -3945,6 +3946,7 @@ class Segmentation(_Image):
                 combine_segments=combine_segments,
                 relabel=relabel,
                 rescale_fractional=rescale_fractional,
+                skip_overlap_checks=skip_overlap_checks,
                 allow_missing_positions=allow_missing_positions,
                 apply_palette_color_lut=apply_palette_color_lut,
                 apply_icc_profile=apply_icc_profile,

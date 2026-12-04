@@ -1393,7 +1393,7 @@ class _VolumeBase(ABC):
         interpolator: highdicom.enum.InterpolationMethods | str, optional
             Interpolation mode to use. Defaults to
             ``InterpolationMethods.LINEAR``.
-        pad_mode: highdiom.PadMode | str, optional
+        pad_mode: highdicom.PadMode | str, optional
             Mode used to assign values to out of out-of-range voxels.
         constant_value: float | Sequence[float] | numpy.ndarray, optional
             Value(s) to place into output voxels that fall outside the range of
@@ -2209,7 +2209,7 @@ class _VolumeBase(ABC):
         ----------
         spatial_shape: Sequence[int]
             Sequence of three integers giving the requested spatial shape.
-        align_pixel_centers: bool
+        align_voxel_centers: bool
             If True, align the centers of the corner voxels of the new image
             and the old images. Since the position of the volume is defined in
             terms of the location of the center of the voxel at index (0, 0,
@@ -2232,11 +2232,11 @@ class _VolumeBase(ABC):
         for i in spatial_shape:
             if not isinstance(i, int):
                 raise TypeError(
-                    "Items of 'spatial_shape' muat be integers."
+                    "Items of 'spatial_shape' must be integers."
                 )
             if i < 1:
                 raise ValueError(
-                    "Items of 'spatial_shape' muat be positive integers."
+                    "Items of 'spatial_shape' must be positive integers."
                 )
 
         if align_voxel_centers:
@@ -2294,7 +2294,7 @@ class _VolumeBase(ABC):
         ----------
         spacing: Sequence[float]
             Sequence of three floats giving the requested pixel spacing in mm.
-        align_pixel_centers: bool
+        align_voxel_centers: bool
             If True, align the centers of the corner voxels of the new image
             and the old images. Since the position of the volume is defined in
             terms of the location of the center of the voxel at index (0, 0,
@@ -2316,7 +2316,7 @@ class _VolumeBase(ABC):
 
         for i in spacing:
             if not i > 0.0:
-                raise ValueError("Items of 'spacing' muat be positive.")
+                raise ValueError("Items of 'spacing' must be positive.")
 
         if align_voxel_centers:
             new_shape = [
@@ -2917,7 +2917,7 @@ class VolumeGeometry(_VolumeBase):
             volume should be resampled.
         interpolator: highdicom.enum.InterpolationMethods | str, optional
             Ignored for class ``VolumeGeometry``.
-        pad_mode: highdiom.PadMode | str, optional
+        pad_mode: highdicom.PadMode | str, optional
             Ignored for class ``VolumeGeometry``.
         constant_value: float | Sequence[float] | numpy.ndarray, optional
             Ignored for class ``VolumeGeometry``.
@@ -4341,7 +4341,7 @@ class Volume(_VolumeBase):
             volume should be resampled.
         interpolator: highdicom.enum.InterpolationMethods | str, optional
             Interpolation mode to use.
-        pad_mode: highdiom.PadMode | str, optional
+        pad_mode: highdicom.PadMode | str, optional
             Mode used to assign values to out of out-of-range voxels.
         constant_value: float | Sequence[float] | numpy.ndarray, optional
             Value(s) to place into output voxels that fall outside the range of
