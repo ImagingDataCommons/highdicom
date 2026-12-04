@@ -3102,17 +3102,8 @@ class SegmentedPaletteColorLUT(Dataset):
                 'Argument "segmented_lut_data" must be an array with a '
                 'single dimension.'
             )
-        len_data = segmented_lut_data.size
-        if len_data == 0:
+        if segmented_lut_data.size == 0:
             raise ValueError('Argument "segmented_lut_data" must not be empty.')
-        if len_data > 2 ** bits_per_entry:
-            raise ValueError(
-                'Length of argument "segmented_lut_data" must be no greater '
-                'than 2^16 elements.'
-            )
-        elif len_data == 2 ** bits_per_entry:
-            # Per the standard, this is recorded as 0
-            len_data = 0
 
         if color.lower() not in ('red', 'green', 'blue'):
             raise ValueError(
@@ -3128,8 +3119,11 @@ class SegmentedPaletteColorLUT(Dataset):
             segmented_lut_data.tobytes()
         )
 
+        # Validates the data and checks that the expanded length is in the
+        # range [1, 2^16]
         len_data, _ = _parse_segmented_lut(segmented_lut_data, expand=False)
         if len_data == 2 ** 16:
+            # Per the standard, this is recorded as 0
             number_of_entries = 0
         else:
             number_of_entries = len_data
@@ -3155,10 +3149,11 @@ class SegmentedPaletteColorLUT(Dataset):
     @property
     def lut_data(self) -> np.ndarray:
         """numpy.ndarray: expanded lookup table data"""
-        return cast(
-            np.ndarray,
-            _parse_segmented_lut(self.segmented_lut_data, True)[1]
+        _, lut_data = _parse_segmented_lut(
+            self.segmented_lut_data,
+            expand=True,
         )
+        return lut_data
 
     @property
     def number_of_entries(self) -> int:

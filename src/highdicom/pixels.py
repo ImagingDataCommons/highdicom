@@ -1,4 +1,6 @@
 """Functional interface for pixel transformations."""
+from typing import Literal, overload
+
 import numpy as np
 
 from pydicom import Dataset
@@ -507,8 +509,27 @@ def apply_voi_window(
     return array
 
 
+@overload
 def _parse_segmented_lut(
     segmented_lut_data: np.ndarray,
+    *,
+    expand: Literal[True],
+) -> tuple[int, np.ndarray]:
+    ...
+
+
+@overload
+def _parse_segmented_lut(
+    segmented_lut_data: np.ndarray,
+    *,
+    expand: Literal[False],
+) -> tuple[int, None]:
+    ...
+
+
+def _parse_segmented_lut(
+    segmented_lut_data: np.ndarray,
+    *,
     expand: bool,
 ) -> tuple[int, np.ndarray | None]:
     """Parse segmented LUT data.
@@ -525,39 +546,46 @@ def _parse_segmented_lut(
 
     Returns
     -------
-    numpy.ndarray:
-        Expanded representation of the segmented lut data. 1D numpy array with
-        the same dtype as the input array.
+    int:
+        Length (number of entries) of the expanded LUT.
+    Union[numpy.ndarray, None]:
+        Expanded representation of the segmented lut data as a 1D numpy array
+        with the same dtype as the input array, if ``expand`` is True.
+        Otherwise None.
+
+    Raises
+    ------
+    ValueError:
+        If the segmented LUT data is invalid.
 
     """
-    parse_error_msg = (
-        "End of array reached while parsing Segmented LUT "
-        "data."
-    )
+    def _truncated_error(i: int) -> ValueError:
+        return ValueError(
+            "End of array reached while parsing Segmented LUT data "
+            f"(segment starting at index {i})."
+        )
 
+    n = len(segmented_lut_data)
     expanded_lut_values = []
     total_length = 0
     i = 0
-    while i < len(segmented_lut_data):
+    while i < n:
         opcode = segmented_lut_data[i]
         if opcode == 0:
             # Discrete segment type (literal)
-            if i + 1 >= len(segmented_lut_data):
-                if (
-                    segmented_lut_data.dtype == np.uint8 and
-                    i % 2 == 1
-                ):
+            if i + 1 >= n:
+                if segmented_lut_data.dtype == np.uint8 and n % 2 == 0:
                     # Encountered a zero in the last byte of an even length
                     # 8-bit array: this is a padding byte not an opcode. End
                     # parsing
                     break
                 else:
-                    raise ValueError(parse_error_msg)
+                    raise _truncated_error(i)
 
             length = int(segmented_lut_data[i + 1])
 
-            if i + 1 + length >= len(segmented_lut_data):
-                raise ValueError(parse_error_msg)
+            if i + 1 + length >= n:
+                raise _truncated_error(i)
 
             total_length += length
             if expand:
@@ -569,18 +597,25 @@ def _parse_segmented_lut(
         elif opcode == 1:
             # Linear segment type (interpolation)
 
-            # This type of segment may not be placed first as it requires the
-            # previous value
-            if i == 0:
+            # This type of segment may not be placed first (or after only
+            # empty segments) as it requires the previous value
+            if total_length == 0:
                 raise ValueError(
                     "Error reading segmented LUT data, a linear segment may "
-                    "not be used as the first segment."
+                    "not be used as the first segment, or follow only empty "
+                    f"segments (segment starting at index {i})."
                 )
 
-            if i + 2 >= len(segmented_lut_data):
-                raise ValueError(parse_error_msg)
+            if i + 2 >= n:
+                raise _truncated_error(i)
 
             length = int(segmented_lut_data[i + 1])
+
+            if length == 0:
+                raise ValueError(
+                    "Error reading segmented LUT data, a linear segment may "
+                    f"not have length 0 (segment starting at index {i})."
+                )
 
             total_length += length
             if expand:
@@ -602,8 +637,19 @@ def _parse_segmented_lut(
         else:
             raise ValueError(
                 f'Encountered unexpected segment type {opcode} for '
-                'Segmented Palette Color Lookup Table.'
+                'Segmented Palette Color Lookup Table (segment starting at '
+                f'index {i}).'
             )
+
+    if total_length == 0:
+        raise ValueError(
+            "Error reading segmented LUT data, the expanded LUT is empty."
+        )
+    if total_length > 2 ** 16:
+        raise ValueError(
+            "Error reading segmented LUT data, the expanded LUT has "
+            f"{total_length} entries, which exceeds the maximum of 2^16."
+        )
 
     if expand:
         return (
