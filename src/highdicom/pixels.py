@@ -1,4 +1,6 @@
 """Functional interface for pixel transformations."""
+from typing import Literal, overload
+
 import numpy as np
 
 from pydicom import Dataset
@@ -507,120 +509,124 @@ def apply_voi_window(
     return array
 
 
-def _expand_segmented_lut(
-    segmented_lut_data: np.ndarray
-) -> np.ndarray:
-    """Expand segmented LUT data to "standard" LUT representation.
+@overload
+def _parse_segmented_lut(
+    segmented_lut_data: np.ndarray,
+    *,
+    expand: Literal[True],
+) -> tuple[int, np.ndarray]:
+    ...
+
+
+@overload
+def _parse_segmented_lut(
+    segmented_lut_data: np.ndarray,
+    *,
+    expand: Literal[False],
+) -> tuple[int, None]:
+    ...
+
+
+def _parse_segmented_lut(
+    segmented_lut_data: np.ndarray,
+    *,
+    expand: bool,
+) -> tuple[int, np.ndarray | None]:
+    """Parse segmented LUT data.
 
     Parameters
     ----------
     segmented_lut_data: numpy.ndarray
         Segmented LUT data (consisting of opcodes and parameters) as a 1D numpy
         array with dtype uint8 or uint16.
-
-    Returns
-    -------
-    numpy.ndarray:
-        Expanded representation of the segmented lut data. 1D numpy array with
-        the same dtype as the input array.
-
-    """
-    expanded_lut_values = []
-    i = 0
-    # All segments are at least 3 values long, so a single trailing value
-    # is the padding byte of odd length 8-bit data
-    while i + 1 < len(segmented_lut_data):
-        opcode = segmented_lut_data[i]
-        if opcode == 0:
-            # Discrete segment type (literal)
-            length = int(segmented_lut_data[i + 1])
-            expanded_lut_values.extend(
-                segmented_lut_data[i + 2:i + 2 + length].tolist()
-            )
-            i += (length + 2)
-        elif opcode == 1:
-            # Linear segment type (interpolation)
-
-            # This type of segment may not be placed first as it requires the
-            # previous value
-            if i == 0:
-                raise ValueError(
-                    "Error reading segmented LUT data, a linear segment may "
-                    "not be used as the first segment."
-                )
-
-            length = int(segmented_lut_data[i + 1])
-
-            # Need signed integers for subsequent calculations
-            start_value = int(expanded_lut_values[-1])
-            end_value = int(segmented_lut_data[i + 2])
-            step = (end_value - start_value) / length
-
-            expanded_lut_values.extend([
-                start_value + int(np.round(j * step))
-                for j in range(1, length + 1)
-            ])
-            i += 3
-        elif opcode == 2:
-            # TODO
-            raise ValueError(
-                'Indirect segment type is not yet supported for '
-                'Segmented Palette Color Lookup Table.'
-            )
-        else:
-            raise ValueError(
-                f'Encountered unexpected segment type {opcode} for '
-                'Segmented Palette Color Lookup Table.'
-            )
-
-    return np.array(expanded_lut_values, dtype=segmented_lut_data.dtype)
-
-
-def _get_expanded_lut_length(
-    segmented_lut_data: np.ndarray
-) -> int:
-    """Get length of expanded segmented LUT data.
-
-    This function does not expand the array to calculate the total length, and
-    is thus much more memory efficient than _expand_segmented_lut if only the
-    length is needed.
-
-    Parameters
-    ----------
-    segmented_lut_data: numpy.ndarray
-        Segmented LUT data (consisting of opcodes and parameters) as a 1D numpy
-        array with dtype uint8 or uint16.
+    expand: bool
+        If True, return the expanded "standard" LUT representation. If False,
+        do not expand the data, in which case this function just checks the LUT
+        data is valid and returns the length without the costly expansion.
 
     Returns
     -------
     int:
-        Length (number of entries) of the expanded data.
+        Length (number of entries) of the expanded LUT.
+    Union[numpy.ndarray, None]:
+        Expanded representation of the segmented lut data as a 1D numpy array
+        with the same dtype as the input array, if ``expand`` is True.
+        Otherwise None.
+
+    Raises
+    ------
+    ValueError:
+        If the segmented LUT data is invalid.
 
     """
+    def _truncated_error(i: int) -> ValueError:
+        return ValueError(
+            "End of array reached while parsing Segmented LUT data "
+            f"(segment starting at index {i})."
+        )
+
+    n = len(segmented_lut_data)
+    expanded_lut_values = []
     total_length = 0
     i = 0
-    # All segments are at least 3 values long, so a single trailing value
-    # is the padding byte of odd length 8-bit data
-    while i + 1 < len(segmented_lut_data):
+    while i < n:
         opcode = segmented_lut_data[i]
         if opcode == 0:
             # Discrete segment type (literal)
+            if i + 1 >= n:
+                if segmented_lut_data.dtype == np.uint8 and n % 2 == 0:
+                    # Encountered a zero in the last byte of an even length
+                    # 8-bit array: this is a padding byte not an opcode. End
+                    # parsing
+                    break
+                else:
+                    raise _truncated_error(i)
+
             length = int(segmented_lut_data[i + 1])
+
+            if i + 1 + length >= n:
+                raise _truncated_error(i)
+
             total_length += length
+            if expand:
+                expanded_lut_values.extend(
+                    segmented_lut_data[i + 2:i + 2 + length].tolist()
+                )
+
             i += (length + 2)
         elif opcode == 1:
             # Linear segment type (interpolation)
 
-            # This type of segment may not be placed first as it requires the
-            # previous value
-            if i == 0:
+            # This type of segment may not be placed first (or after only
+            # empty segments) as it requires the previous value
+            if total_length == 0:
                 raise ValueError(
                     "Error reading segmented LUT data, a linear segment may "
-                    "not be used as the first segment."
+                    "not be used as the first segment, or follow only empty "
+                    f"segments (segment starting at index {i})."
                 )
 
+            if i + 2 >= n:
+                raise _truncated_error(i)
+
             length = int(segmented_lut_data[i + 1])
+
+            if length == 0:
+                raise ValueError(
+                    "Error reading segmented LUT data, a linear segment may "
+                    f"not have length 0 (segment starting at index {i})."
+                )
+
             total_length += length
+            if expand:
+                # Need signed integers for subsequent calculations
+                start_value = int(expanded_lut_values[-1])
+                end_value = int(segmented_lut_data[i + 2])
+                step = (end_value - start_value) / length
+                expanded_lut_values.extend([
+                    start_value + int(np.round(j * step))
+                    for j in range(1, length + 1)
+                ])
             i += 3
         elif opcode == 2:
             # TODO
@@ -631,10 +637,27 @@ def _get_expanded_lut_length(
         else:
             raise ValueError(
                 f'Encountered unexpected segment type {opcode} for '
-                'Segmented Palette Color Lookup Table.'
+                'Segmented Palette Color Lookup Table (segment starting at '
+                f'index {i}).'
             )
 
-    return int(total_length)
+    if total_length == 0:
+        raise ValueError(
+            "Error reading segmented LUT data, the expanded LUT is empty."
+        )
+    if total_length > 2 ** 16:
+        raise ValueError(
+            "Error reading segmented LUT data, the expanded LUT has "
+            f"{total_length} entries, which exceeds the maximum of 2^16."
+        )
+
+    if expand:
+        return (
+            total_length,
+            np.array(expanded_lut_values, dtype=segmented_lut_data.dtype),
+        )
+
+    return total_length, None
 
 
 def apply_lut(

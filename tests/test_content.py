@@ -2494,6 +2494,85 @@ class TestSegmentedPaletteColorLUT(TestCase):
                 'red',
             )
 
+    def test_construction_truncated(self):
+        msg = (
+            "End of array reached while parsing Segmented LUT data."
+        )
+
+        for segmented_lut_data in [
+            # Literal that should have 3 values but has 2
+            [0, 3, 4, 5],
+            # Literal (correct) followed by linear ramp with missing y1
+            [0, 2, 4, 5, 1, 10],
+        ]:
+            with pytest.raises(ValueError, match=msg):
+                SegmentedPaletteColorLUT(
+                    0,
+                    np.array(segmented_lut_data, dtype=np.uint8),
+                    'red',
+                )
+
+    def test_construction_trailing_padding_uint8(self):
+        # A trailing zero in an even length 8-bit array is a padding byte
+        segmented_lut_data = np.array([0, 1, 5, 0], dtype=np.uint8)
+        lut = SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+        assert lut.number_of_entries == 1
+        assert lut.lut_data.tolist() == [5]
+
+    def test_construction_trailing_zero_odd_length_uint8(self):
+        # A trailing zero in an odd length 8-bit array is not a padding byte
+        segmented_lut_data = np.array([0, 2, 5, 6, 0], dtype=np.uint8)
+        msg = "End of array reached while parsing Segmented LUT data"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
+    def test_construction_trailing_zero_uint16(self):
+        # 16-bit data is never padded
+        segmented_lut_data = np.array([0, 1, 5, 0], dtype=np.uint16)
+        msg = "End of array reached while parsing Segmented LUT data"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
+    def test_construction_linear_segment_after_empty_literal(self):
+        # Linear segment following only an empty literal has no previous value
+        segmented_lut_data = np.array([0, 0, 1, 5, 10], dtype=np.uint8)
+        msg = "a linear segment may not be used as the first segment"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
+    def test_construction_linear_segment_zero_length(self):
+        segmented_lut_data = np.array([0, 1, 5, 1, 0, 10], dtype=np.uint8)
+        msg = "a linear segment may not have length 0"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
+    def test_construction_empty_expansion(self):
+        segmented_lut_data = np.array([0, 0], dtype=np.uint8)
+        msg = "the expanded LUT is empty"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
+    def test_construction_maximum_expansion(self):
+        # Literal of 1 value, then 257 ramps of 255 entries: 2^16 entries
+        segmented_lut_data = np.array(
+            [0, 1, 5] + [1, 255, 7] * 257,
+            dtype=np.uint16,
+        )
+        lut = SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+        assert lut.RedPaletteColorLookupTableDescriptor[0] == 0
+        assert lut.number_of_entries == 2 ** 16
+        assert len(lut.lut_data) == 2 ** 16
+
+    def test_construction_too_long_expansion(self):
+        # One more entry than the maximum of 2^16
+        segmented_lut_data = np.array(
+            [0, 2, 5, 5] + [1, 255, 7] * 257,
+            dtype=np.uint16,
+        )
+        msg = "exceeds the maximum of 2\\^16"
+        with pytest.raises(ValueError, match=msg):
+            SegmentedPaletteColorLUT(0, segmented_lut_data, 'red')
+
     def test_extract_from_dataset(self):
         for dtype in [np.uint8, np.uint16]:
             for color in ['red', 'green', 'blue']:
