@@ -31,9 +31,8 @@ from highdicom.enum import (
 )
 from highdicom.pixels import (
     _check_rescale_dtype,
-    _expand_segmented_lut,
+    _parse_segmented_lut,
     _get_combined_palette_color_lut,
-    _get_expanded_lut_length,
     _parse_palette_color_lut_attributes,
     _select_voi_lut,
     _select_voi_window_center_width,
@@ -3129,7 +3128,7 @@ class SegmentedPaletteColorLUT(Dataset):
             segmented_lut_data.tobytes()
         )
 
-        len_data = _get_expanded_lut_length(segmented_lut_data)
+        len_data, _ = _parse_segmented_lut(segmented_lut_data, expand=False)
         if len_data == 2 ** 16:
             number_of_entries = 0
         else:
@@ -3156,7 +3155,10 @@ class SegmentedPaletteColorLUT(Dataset):
     @property
     def lut_data(self) -> np.ndarray:
         """numpy.ndarray: expanded lookup table data"""
-        return _expand_segmented_lut(self.segmented_lut_data)
+        return cast(
+            np.ndarray,
+            _parse_segmented_lut(self.segmented_lut_data, True)[1]
+        )
 
     @property
     def number_of_entries(self) -> int:

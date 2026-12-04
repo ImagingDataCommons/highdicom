@@ -2494,6 +2494,24 @@ class TestSegmentedPaletteColorLUT(TestCase):
                 'red',
             )
 
+    def test_construction_truncated(self):
+        msg = (
+            "End of array reached while parsing Segmented LUT data."
+        )
+
+        for segmented_lut_data in [
+            # Literal that should have 3 values but has 2
+            [0, 3, 4, 5],
+            # Literal (correct) followed by linear ramp with missing y1
+            [0, 2, 4, 5, 1, 10],
+        ]:
+            with pytest.raises(ValueError, match=msg):
+                SegmentedPaletteColorLUT(
+                    0,
+                    np.array(segmented_lut_data, dtype=np.uint8),
+                    'red',
+                )
+
     def test_extract_from_dataset(self):
         for dtype in [np.uint8, np.uint16]:
             for color in ['red', 'green', 'blue']:
