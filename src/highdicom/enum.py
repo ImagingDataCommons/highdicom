@@ -379,7 +379,7 @@ class SpecificCharacterSetValues(Enum):
     JAPANESE_KANJI_SUPPLEMENTARY_CODE_EXTENSIONS = 'ISO 2022 IR 159'
     """Multi-byte Japanese Kanji with Code Extensions"""
 
-    KOREAN_CODE_EXTENSIONS = 'ISO 2022 IR 159'
+    KOREAN_CODE_EXTENSIONS = 'ISO 2022 IR 149'
     """Multi-byte Korean Hangul and Hanja with Code Extensions"""
 
     SIMPLIFIED_CHINESE_CODE_EXTENSIONS = 'ISO 2022 IR 58'
@@ -524,3 +524,22 @@ class PixelDataKeywords(Enum):
 
     DOUBLE_FLOAT_PIXEL_DATA = 'DoubleFloatPixelData'
     """64-bit-float-valued pixel data (Double Floating Point Image Pixel Module)."""  # noqa: E501
+
+
+class CodingSchemeURLTypeValues(Enum):
+
+    """Enumerated values for Coding Scheme URL Type attribute."""
+
+    DOC = 'DOC'
+    """The resource is human-readable information describing the scheme."""
+
+    OWL = 'OWL'
+    """The resource contains an OWL file representing the scheme."""
+
+    CSV = 'CSV'
+    """The resource contains a comma separated value text file representing
+    the scheme.
+    """
+
+    FHIR = 'FHIR'
+    """The resource is a FHIR CodingScheme."""

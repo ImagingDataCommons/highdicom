@@ -84,6 +84,8 @@ class TestSoftcopyVOILUTTransformation(unittest.TestCase):
         )
         assert lut.WindowCenter == 40.0
         assert lut.WindowWidth == 400.0
+        assert lut.WindowCenterWidthExplanation == 'Soft Tissue Window'
+        assert lut['WindowCenterWidthExplanation'].VM == 1
 
     def test_construction_multiple(self):
         lut = SoftcopyVOILUTTransformation(
@@ -1469,6 +1471,36 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
             gsps.SoftcopyVOILUTSequence[0].WindowCenterWidthExplanation == exps
         )
 
+    def test_construction_with_copy_voi_lut_with_expl(self):
+        new_series = []
+        for dcm in self._ct_series:
+            new_dcm = deepcopy(dcm)
+            new_dcm.WindowCenterWidthExplanation = 'SOFT TISSUE'
+            new_series.append(new_dcm)
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=new_series,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            graphic_layers=[self._layer],
+            graphic_annotations=[self._ann_ct],
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        assert len(gsps.SoftcopyVOILUTSequence) == 1
+        reread = write_and_read_dataset(gsps)
+        voi_item = reread.SoftcopyVOILUTSequence[0]
+        assert voi_item.WindowCenterWidthExplanation == 'SOFT TISSUE'
+        assert voi_item['WindowCenterWidthExplanation'].VM == 1
+
     def test_construction_with_copy_voi_lut_empty(self):
         file_path = Path(__file__)
         data_dir = file_path.parent.parent.joinpath('data')
@@ -1521,6 +1553,164 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
         )
         assert len(gsps.SoftcopyVOILUTSequence) == 1
         assert len(gsps.SoftcopyVOILUTSequence[0].VOILUTSequence) == 2
+
+    def test_construction_with_copy_voi_lut_data_shared(self):
+        file_path = Path(__file__)
+        data_dir = file_path.parent.parent.joinpath('data')
+        # This file has no VOI LUT info
+        ct_im = dcmread(data_dir / 'test_files/ct_image.dcm')
+        ct_ims = []
+        for i in range(3):
+            im = deepcopy(ct_im)
+            im.SOPInstanceUID = UID(f'1.2.3.4.{i}')
+            im.VOILUTSequence = [
+                VOILUT(0, np.array([2, 3, 4], np.uint16)),
+            ]
+            ct_ims.append(im)
+        # A different LUT for the last image
+        ct_ims[2].VOILUTSequence = [
+            VOILUT(0, np.array([5, 6, 7], np.uint16)),
+        ]
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=ct_ims,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        assert len(gsps.SoftcopyVOILUTSequence) == 2
+        item_0, item_1 = gsps.SoftcopyVOILUTSequence
+        assert [
+            ref.ReferencedSOPInstanceUID
+            for ref in item_0.ReferencedImageSequence
+        ] == ['1.2.3.4.0', '1.2.3.4.1']
+        np.testing.assert_array_equal(
+            item_0.VOILUTSequence[0].lut_data,
+            [2, 3, 4],
+        )
+        assert [
+            ref.ReferencedSOPInstanceUID
+            for ref in item_1.ReferencedImageSequence
+        ] == ['1.2.3.4.2']
+        np.testing.assert_array_equal(
+            item_1.VOILUTSequence[0].lut_data,
+            [5, 6, 7],
+        )
+
+    def test_construction_with_copy_voi_lut_data_us(self):
+        # This file has a VOI LUT Sequence whose LUT Data has VR US
+        im = dcmread(get_testdata_file('vlut_04.dcm'))
+        assert im.VOILUTSequence[0]['LUTData'].VR == 'US'
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=[im],
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        assert len(gsps.SoftcopyVOILUTSequence) == 1
+        luts = gsps.SoftcopyVOILUTSequence[0].VOILUTSequence
+        assert len(luts) == 1
+        assert luts[0].LUTDescriptor == im.VOILUTSequence[0].LUTDescriptor
+        np.testing.assert_array_equal(
+            luts[0].lut_data,
+            im.VOILUTSequence[0].LUTData,
+        )
+
+    def test_construction_with_copy_voi_lut_data_8bit_padded(self):
+        file_path = Path(__file__)
+        data_dir = file_path.parent.parent.joinpath('data')
+        # This file has no VOI LUT info
+        ct_im = dcmread(data_dir / 'test_files/ct_image.dcm')
+        # 8 bit LUT with an odd number of entries, LUT Data is padded to
+        # an even length
+        lut = VOILUT(0, np.array([2, 3, 4], np.uint8))
+        lut.LUTData = lut.LUTData + b'\x00'
+        ct_im.VOILUTSequence = [lut]
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=[ct_im],
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        luts = gsps.SoftcopyVOILUTSequence[0].VOILUTSequence
+        assert luts[0].LUTDescriptor == [3, 0, 8]
+        np.testing.assert_array_equal(luts[0].lut_data, [2, 3, 4])
+
+    def test_construction_with_copy_voi_lut_data_8bit_padded_distinct(self):
+        file_path = Path(__file__)
+        data_dir = file_path.parent.parent.joinpath('data')
+        # This file has no VOI LUT info
+        ct_im = dcmread(data_dir / 'test_files/ct_image.dcm')
+        ct_ims = []
+        for i in range(2):
+            im = deepcopy(ct_im)
+            im.SOPInstanceUID = UID(f'1.2.3.4.{i}')
+            ct_ims.append(im)
+        # A padded 3-entry LUT and a 4-entry LUT ending in 0 have the same
+        # LUT Data bytes, but are different LUTs
+        lut = VOILUT(0, np.array([2, 3, 4], np.uint8))
+        lut.LUTData = lut.LUTData + b'\x00'
+        ct_ims[0].VOILUTSequence = [lut]
+        ct_ims[1].VOILUTSequence = [
+            VOILUT(0, np.array([2, 3, 4, 0], np.uint8)),
+        ]
+        assert (
+            ct_ims[0].VOILUTSequence[0].LUTData ==
+            ct_ims[1].VOILUTSequence[0].LUTData
+        )
+        gsps = GrayscaleSoftcopyPresentationState(
+            referenced_images=ct_ims,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            concept_name=codes.DCM.PresentationState,
+            institution_name='MGH',
+            institutional_department_name='Radiology',
+            content_creator_name='Doe^John'
+        )
+        assert len(gsps.SoftcopyVOILUTSequence) == 2
+        luts = [
+            item.VOILUTSequence[0] for item in gsps.SoftcopyVOILUTSequence
+        ]
+        assert luts[0].LUTDescriptor == [3, 0, 8]
+        np.testing.assert_array_equal(luts[0].lut_data, [2, 3, 4])
+        assert luts[1].LUTDescriptor == [4, 0, 8]
+        np.testing.assert_array_equal(luts[1].lut_data, [2, 3, 4, 0])
 
     def test_construction_with_copy_voi_lut_multiframe(self):
         gsps = GrayscaleSoftcopyPresentationState(
@@ -2165,6 +2355,65 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
             'sRGB v4 ICC preference perceptual intent beta'
         )
 
+    def test_construction_color_top_level_icc_profile(self):
+        # Color images other than slide microscopy images include the ICC
+        # Profile at the top level of the dataset rather than within the
+        # Optical Path Sequence
+        icc_profile = pkgutil.get_data(
+            'highdicom',
+            '_icc_profiles/sRGB_v4_ICC_preference.icc'
+        )
+        image = deepcopy(self._sm_image)
+        del image.OpticalPathSequence
+        image.ICCProfile = icc_profile
+
+        pr = ColorSoftcopyPresentationState(
+            referenced_images=[image],
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            graphic_layers=[self._layer],
+            graphic_annotations=[self._ann_sm],
+        )
+        assert pr.ICCProfile == icc_profile
+
+    def test_construction_color_inconsistent_icc_profiles(self):
+        icc_profile = pkgutil.get_data(
+            'highdicom',
+            '_icc_profiles/sRGB_v4_ICC_preference.icc'
+        )
+        image = deepcopy(self._sm_image)
+        del image.OpticalPathSequence
+        image.ICCProfile = icc_profile
+        other_image = deepcopy(self._sm_image)
+        other_image.SOPInstanceUID = UID()
+        assert (
+            other_image.OpticalPathSequence[0].ICCProfile != icc_profile
+        )
+
+        with pytest.raises(
+            ValueError,
+            match='Found more than one ICC Profile',
+        ):
+            ColorSoftcopyPresentationState(
+                referenced_images=[image, other_image],
+                series_instance_uid=self._series_uid,
+                series_number=123,
+                sop_instance_uid=self._sop_uid,
+                instance_number=456,
+                manufacturer='Foo Corp.',
+                manufacturer_model_name='Bar, Mark 2',
+                software_versions='0.0.1',
+                device_serial_number='12345',
+                content_label='DOODLE',
+            )
+
     def test_construction_creator_id(self):
         gsps = GrayscaleSoftcopyPresentationState(
             referenced_images=self._ct_series,
@@ -2304,6 +2553,48 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
                 institution_name='MGH',
                 institutional_department_name='Radiology',
                 content_creator_name='Doe^John',
+            )
+
+    def test_construction_pseudo_color_with_voi_lut(self):
+        lut_data = np.arange(10, 120, dtype=np.uint16)
+        transformation = PaletteColorLUTTransformation(
+            red_lut=PaletteColorLUT(32, lut_data, color='red'),
+            green_lut=PaletteColorLUT(32, lut_data, color='green'),
+            blue_lut=PaletteColorLUT(32, lut_data, color='blue'),
+            palette_color_lut_uid=UID(),
+        )
+        kwargs = dict(
+            referenced_images=self._ct_series,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            palette_color_lut_transformation=transformation,
+        )
+        pr = PseudoColorSoftcopyPresentationState(
+            voi_lut_transformations=[
+                SoftcopyVOILUTTransformation(
+                    window_center=40.0,
+                    window_width=400.0,
+                    window_explanation='Soft Tissue Window'
+                )
+            ],
+            **kwargs,
+        )
+        assert len(pr.SoftcopyVOILUTSequence) == 1
+        assert pr.SoftcopyVOILUTSequence[0].WindowCenter == 40.0
+        assert pr.SoftcopyVOILUTSequence[0].WindowWidth == 400.0
+
+        msg = 'must be of type SoftcopyVOILUTTransformation'
+        with pytest.raises(TypeError, match=msg):
+            PseudoColorSoftcopyPresentationState(
+                voi_lut_transformations=['not a transformation'],
+                **kwargs,
             )
 
     def test_construction_palette_color_lut_transformation(self):

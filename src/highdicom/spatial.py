@@ -16,6 +16,8 @@ from highdicom.enum import (
     PatientOrientationValuesBiped,
 )
 
+import warnings
+
 
 _DEFAULT_SPACING_RELATIVE_TOLERANCE = 1e-2
 """Default tolerance for determining whether slices are regularly spaced."""
@@ -968,17 +970,15 @@ def _is_matrix_orthogonal(
     m: numpy.ndarray
         A matrix.
     require_unit: bool, optional
-        Whether to require that the row vectors are unit vectors.
+        Whether to require that the column vectors are unit vectors.
     tol: float, optional
-        Tolerance. ``m`` will be deemed orthogonal if the product ``m.T @ m``
-        is equal to diagonal matrix of squared column norms within this
-        tolerance.
+        Tolerance used to compare column norms and normalized dot products.
 
     Returns
     -------
     bool:
-        True if the matrix ``m`` is a square orthogonal matrix. False
-        otherwise.
+        True if ``m`` is square and has mutually orthogonal, nonzero columns.
+        False otherwise.
 
     """
     if m.ndim != 2:
@@ -987,16 +987,25 @@ def _is_matrix_orthogonal(
          )
     if m.shape[0] != m.shape[1]:
         return False
-    norm_squared = (m ** 2).sum(axis=0)
+
+    scales = np.linalg.norm(m, axis=0)
+    if not np.all(np.isfinite(scales)) or np.any(scales == 0.0):
+        return False
+
     if require_unit:
         if not np.allclose(
-            norm_squared,
-            np.array([1.0, 1.0, 1.0]),
+            scales ** 2,
+            np.ones(m.shape[1]),
             atol=tol,
         ):
             return False
 
-    return np.allclose(m.T @ m, np.diag(norm_squared), atol=tol)
+    directions = m / scales
+    return np.allclose(
+        directions.T @ directions,
+        np.eye(m.shape[1]),
+        atol=tol,
+    )
 
 
 def get_normal_vector(
@@ -1136,8 +1145,7 @@ def create_rotation_matrix(
         x, y, z position in the frame-of-reference coordinate system.
 
     """  # noqa: E501
-    if len(image_orientation) != 6:
-        raise ValueError('Argument "image_orientation" must have length 6.')
+    _check_image_orientation(image_orientation)
     index_convention_ = _normalize_pixel_index_convention(index_convention)
     handedness_ = AxisHandedness(handedness)
 
@@ -1229,6 +1237,49 @@ def _stack_affine_matrix(
     )
 
 
+def _check_image_orientation(image_orientation: Sequence[float]):
+    """Check that a sequence of flaots is a valid image orientation.
+
+    To be valid, an image orientation must consist of six numbers between -1
+    and 1 (inclusive) that form two orthogonal unit vector concatenated
+    end-to-end.
+
+    Parameters
+    ----------
+    image_orientation: Sequence[float]
+        User-passed image orientation.
+
+    Raises
+    ------
+    ValueError:
+        If the image orientation is not a valid set of direction cosines.
+
+    """
+    if not isinstance(image_orientation, (Sequence, np.ndarray)):
+        raise TypeError('Argument "image_orientation" must be a sequence.')
+    if len(image_orientation) != 6:
+        raise ValueError('Argument "image_orientation" must have length 6.')
+
+    if max(image_orientation) > 1.0 or min(image_orientation) < -1.0:
+        raise ValueError(
+            "Values in image_orientation must be in the range -1 to 1."
+        )
+
+    row_cosines = np.array(image_orientation[:3], dtype=float)
+    column_cosines = np.array(image_orientation[3:], dtype=float)
+
+    for a in [row_cosines, column_cosines]:
+        if np.abs(np.linalg.norm(a) - 1.0) > _DEFAULT_ORTHOGONAL_TOLERANCE:
+            raise ValueError(
+                "Image orientation must contain unit vectors."
+            )
+
+    if np.abs(row_cosines.T @ column_cosines) > _DEFAULT_ORTHOGONAL_TOLERANCE:
+        raise ValueError(
+            "Image orientation must contain two orthogonal vectors."
+        )
+
+
 def create_affine_matrix_from_attributes(
     image_position: Sequence[float],
     image_orientation: Sequence[float],
@@ -1307,14 +1358,11 @@ def create_affine_matrix_from_attributes(
         raise TypeError('Argument "image_position" must be a sequence.')
     if len(image_position) != 3:
         raise ValueError('Argument "image_position" must have length 3.')
-    if not isinstance(image_orientation, (Sequence, np.ndarray)):
-        raise TypeError('Argument "image_orientation" must be a sequence.')
-    if len(image_orientation) != 6:
-        raise ValueError('Argument "image_orientation" must have length 6.')
     if not isinstance(pixel_spacing, (Sequence, np.ndarray)):
         raise TypeError('Argument "pixel_spacing" must be a sequence.')
     if len(pixel_spacing) != 2:
         raise ValueError('Argument "pixel_spacing" must have length 2.')
+    # image_orientation is checked within create_rotation_matrix
 
     index_convention_ = _normalize_pixel_index_convention(index_convention)
     if (
@@ -1399,14 +1447,11 @@ def _create_inv_affine_matrix_from_attributes(
         raise TypeError('Argument "image_position" must be a sequence.')
     if len(image_position) != 3:
         raise ValueError('Argument "image_position" must have length 3.')
-    if not isinstance(image_orientation, Sequence):
-        raise TypeError('Argument "image_orientation" must be a sequence.')
-    if len(image_orientation) != 6:
-        raise ValueError('Argument "image_orientation" must have length 6.')
     if not isinstance(pixel_spacing, Sequence):
         raise TypeError('Argument "pixel_spacing" must be a sequence.')
     if len(pixel_spacing) != 2:
         raise ValueError('Argument "pixel_spacing" must have length 2.')
+    # image_orientation is checked within create_rotation_matrix
 
     translation = np.array([float(x) for x in image_position], dtype=float)
 
@@ -3509,7 +3554,7 @@ def get_series_volume_positions(
         makes the function tolerant of unsorted inputs. Set to False to check
         whether the positions represent a 3D volume in the specific order in
         which they are passed.
-    allow_missing_postions: bool, optional
+    allow_missing_positions: bool, optional
         Allow for slices missing from the volume. If True, the smallest
         distance between two consecutive slices is found and returned as the
         slice spacing, provided all other spacings are an integer multiple of
@@ -3852,19 +3897,24 @@ def get_volume_positions(
             (origin_distances - origin_distances.min()) / spacing
         )
 
-        is_regular = np.allclose(
-            origin_distance_multiples,
-            origin_distance_multiples.round(),
-            rtol=rtol,
-            atol=atol,
+        # Deviations are measured in mm, against the position each slice would
+        # occupy if it sat exactly on its integer multiple of the spacing.
+        # Comparing the multiples themselves would make the tolerances mean
+        # "fractions of a slice" here but "mm" in the branch below, so the same
+        # 'atol' would accept a larger physical error the wider the spacing.
+        expected_distances = (
+            origin_distance_multiples.round() * spacing +
+            origin_distances.min()
         )
+        deviations = np.abs(origin_distances - expected_distances)
+
+        # 'rtol' is relative to the slice spacing, matching its meaning in the
+        # regularly-spaced branch below, where each spacing is compared with
+        # the nominal spacing.
+        tolerance = atol + rtol * abs(spacing)
+        is_regular = bool((deviations <= tolerance).all())
         if not is_regular:
-            max_deviation = float(
-                np.abs(
-                    origin_distance_multiples -
-                    origin_distance_multiples.round()
-                ).max()
-            )
+            max_deviation = float(deviations.max())
             logger.info("Frame positions are not regularly spaced.")
             logger.debug(
                 f"Maximum spacing deviation from regular: {max_deviation:.2e} "
@@ -4163,3 +4213,178 @@ def _get_slice_distances(
     origin_distances = origin_distances.squeeze(0)
 
     return origin_distances
+
+
+def _get_plane_basis(
+    affine_3d: np.ndarray,
+    squeeze_dim: int
+):
+    """Define 2D vector basis to assist squeezing a 3D affine to
+    a 2D affine.
+
+    For axis-aligned affines, the basis vectors e_0 and e_1 correspond
+    to the world axes in their original order. For oblique affines,
+    e_0 is the in-plane direction closest to the first kept world axis
+    and e_1 is the in-plane direction perpendicular to it.
+
+    Parameters
+    ----------
+    affine_3d: np.ndarray
+        4 x 4 affine matrix representing the transformation from pixel
+        indices (slice index, row index, column index) to the
+        frame-of-reference coordinate system. The top left 3 x 3 matrix
+        should be a scaled orthogonal matrix representing the rotation and
+        scaling. The top right 3 x 1 vector represents the translation
+        component. The last row should have value [0, 0, 0, 1].
+    squeeze_dim: int
+        Index of the dimension being squeezed.
+
+    Returns
+    -------
+    np.ndarray:
+        Array of shape (2, 3) encoding the basis vectors (e_0, e_1) as rows.
+
+    np.ndarray
+        Unit normal vector of the plane.
+
+    """
+    keep_cols = [i for i in range(3) if i != squeeze_dim % 3]
+    u = affine_3d[:3, keep_cols[0]]
+    v = affine_3d[:3, keep_cols[1]]
+
+    n = np.cross(u, v)
+    n = n / np.linalg.norm(n)
+
+    # Drop axis most aligned with the plane's normal vector
+    drop = int(np.argmax(np.abs(n)))
+    rows = [i for i in range(3) if i != drop]
+
+    identity = np.eye(3)
+    projector = identity - np.outer(n, n)
+
+    e_0 = projector @ identity[rows[0]]
+    e_0 /= np.linalg.norm(e_0)
+    e_1 = projector @ identity[rows[1]]
+    e_1 -= (e_1 @ e_0) * e_0
+    e_1 /= np.linalg.norm(e_1)
+
+    return np.stack([e_0, e_1]), n
+
+
+def _squeeze_affine(
+    affine_3d: np.ndarray,
+    squeeze_dim: int
+):
+    """
+    Reduce dimension of a 3D affine to a 2D affine.
+
+    Parameters
+    ----------
+    affine_3d: np.ndarray
+        4 x 4 affine matrix representing the transformation from pixel
+        indices (slice index, row index, column index) to the
+        frame-of-reference coordinate system. The top left 3 x 3 matrix
+        should be a scaled orthogonal matrix representing the rotation and
+        scaling. The top right 3 x 1 vector represents the translation
+        component. The last row should have value [0, 0, 0, 1].
+    squeeze_dim: int
+        Index of the dimension being squeezed.
+
+    Returns
+    -------
+    np.ndarray:
+        3 x 3 affine matrix representing the transformation from pixel
+        indices (row index, column index) to the frame-of-reference coordinate
+        system. The top left 2 x 2 matrix should be a scaled orthogonal matrix
+        representing the rotation and scaling. The top right 2 x 1 vector
+        represents the translation component. The last row should have value
+        [0, 0, 1].
+
+    """
+    keep_cols = [i for i in range(3) if i != squeeze_dim % 3]
+    basis, _ = _get_plane_basis(affine_3d, squeeze_dim)
+
+    affine_2d = np.eye(3)
+    affine_2d[:2, :2] = basis @ affine_3d[:3, keep_cols]
+    affine_2d[:2, 2] = basis @ affine_3d[:3, 3]
+
+    return affine_2d
+
+
+def _unsqueeze_affine(
+    affine_2d: np.ndarray,
+    unsqueeze_dim: int,
+    original_affine: np.ndarray | None = None,
+    spacing: float = 1.0
+):
+    """
+    Reconstruct a 3D affine from a (possibly transformed) 2D affine.
+
+    For recovery of an original 3D space, the original_affine argument is
+    required. Otherwise, the 2 present axes will be selected as world axes
+    and the third axis will be given a set spacing with sign determined by
+    satisfying a positive determinant for the top left 3 x 3 matrix in the
+    produced 4 x 4 affine.
+
+    Parameters
+    ----------
+    affine_2d: np.ndarray
+        3 x 3 affine matrix representing the transformation from pixel
+        indices (row index, column index) to the frame-of-reference coordinate
+        system. The top left 2 x 2 matrix should be a scaled orthogonal matrix
+        representing the rotation and scaling. The top right 2 x 1 vector
+        represents the translation component. The last row should have value
+        [0, 0, 1]. If this 2D affine was originally 3D and squeezed, the
+        original_affine argument should be passed for a more robust
+        reconstruction.
+    unsqueeze_dim: int
+        Index of the dimension being unsqueezed.
+    original_affine: np.ndarray
+        4 x 4 affine matrix representing the transformation from pixel
+        indices (slice index, row index, column index) to the
+        frame-of-reference coordinate system. The top left 3 x 3 matrix
+        should be a scaled orthogonal matrix representing the rotation and
+        scaling. The top right 3 x 1 vector represents the translation
+        component. The last row should have value [0, 0, 0, 1]. If the current
+        2D affine was squeezed from an original 3D representation, this 3D
+        affine supplies the plane basis, the out-of-plane position of the
+        slice, and the column for the unsqueezed axis during reconstruction.
+    spacing: np.ndarray
+        Assumed spacing along the unsqueezed axis. Defaults to 1.0. This
+        spacing is only applied if the original_affine is not provided.
+
+    """
+    d = unsqueeze_dim % 3
+
+    keep_cols = [i for i in range(3) if i != d]
+    affine_3d = np.eye(4)
+
+    if original_affine is not None and original_affine.shape == (4, 4):
+        basis, n = _get_plane_basis(original_affine, d)
+
+        affine_3d[:3, keep_cols] = basis.T @ affine_2d[:2, :2]
+        affine_3d[:3, d] = original_affine[:3, d]
+        affine_3d[:3, 3] = (
+            basis.T @ affine_2d[:2, 2] + np.dot(n, original_affine[:3, 3]) * n
+        )
+
+        return affine_3d
+
+    warnings.warn(
+        '_unsqueeze_affine was called without original_affine. There is no'
+        ' reference to 3D space, so the 2D affine will be embedded in the'
+        f' axis-aligned plane perpendicular to axis {d}, with spacing={spacing}'
+        ' along the new axis and no translation applied.',
+        stacklevel=2
+    )
+
+    rows = keep_cols
+
+    affine_3d[np.ix_(rows, keep_cols)] = affine_2d[:2, :2]
+    affine_3d[rows, 3] = affine_2d[:2, 2]
+
+    sign = np.sign(np.linalg.det(affine_3d[:3, :3]))
+
+    affine_3d[d, d] = sign * np.abs(spacing)
+
+    return affine_3d
