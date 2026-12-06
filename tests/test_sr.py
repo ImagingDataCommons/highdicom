@@ -321,6 +321,22 @@ class TestImageRegion(unittest.TestCase):
                 source_image=source_image
             )
 
+    def test_from_bounding_box_not_finite(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',
+            referenced_sop_instance_uid=generate_uid()
+        )
+        for bounding_box in (
+            (float('nan'), 20.0, 30.0, 50.0),
+            (10.0, 20.0, float('nan'), 50.0),
+            (10.0, 20.0, float('inf'), 50.0),
+        ):
+            with pytest.raises(ValueError):
+                ImageRegion.from_bounding_box(
+                    bounding_box=bounding_box,
+                    source_image=source_image
+                )
+
     def test_from_bounding_box_wrong_order(self):
         source_image = SourceImageForRegion(
             referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',

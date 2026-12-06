@@ -1002,6 +1002,10 @@ class ImageRegion(ScoordContentItem):
                 'Argument "bounding_box" must contain four values.'
             )
         left, top, right, bottom = (float(v) for v in bounding_box)
+        if not np.all(np.isfinite([left, top, right, bottom])):
+            raise ValueError(
+                'Argument "bounding_box" must contain finite values.'
+            )
         if right <= left or bottom <= top:
             raise ValueError(
                 'The bottom right hand corner of the bounding box must be '
