@@ -379,6 +379,50 @@ class TestLineStyle(unittest.TestCase):
                 shadow_style=ShadowStyleValues.OUTLINED,
             )
 
+    def test_values_not_a_number(self):
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, opacity=float('nan'))
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, thickness=float('nan'))
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, thickness=float('inf'))
+        with pytest.raises(ValueError):
+            LineStyle(
+                color=self._color,
+                shadow_style=ShadowStyleValues.NORMAL,
+                shadow_offset=(float('nan'), 1.0),
+                shadow_color=self._shadow_color,
+                shadow_opacity=0.5,
+            )
+
+    def test_numpy_values(self):
+        style = LineStyle(
+            color=self._color,
+            thickness=np.float32(2.5),
+            opacity=np.float64(0.5),
+            dashing_style=LineDashingStyleValues.DASHED,
+            line_pattern=np.uint32(0x00FF),
+            shadow_style=ShadowStyleValues.NORMAL,
+            shadow_offset=np.array([1.0, 2.0]),
+            shadow_color=self._shadow_color,
+            shadow_opacity=0.5,
+        )
+        assert style.thickness == 2.5
+        assert style.opacity == 0.5
+        assert style.line_pattern == 0x00FF
+        assert isinstance(style.line_pattern, int)
+        assert style.ShadowOffsetX == 1.0
+        assert style.ShadowOffsetY == 2.0
+
+    def test_pattern_wrong_type(self):
+        for line_pattern in (True, 255.0, '00FF'):
+            with pytest.raises(TypeError):
+                LineStyle(
+                    color=self._color,
+                    dashing_style=LineDashingStyleValues.DASHED,
+                    line_pattern=line_pattern,
+                )
+
 
 class TestFillStyle(unittest.TestCase):
 
@@ -443,6 +487,19 @@ class TestFillStyle(unittest.TestCase):
                 fill_mode=FillModeValues.STIPPELED,
                 fill_pattern=[0] * 128,
             )
+
+    def test_pattern_bytearray(self):
+        style = FillStyle(
+            color=self._color,
+            fill_mode=FillModeValues.STIPPELED,
+            fill_pattern=bytearray(self._pattern),
+        )
+        assert style.fill_pattern == self._pattern
+        assert isinstance(style.fill_pattern, bytes)
+
+    def test_opacity_not_a_number(self):
+        with pytest.raises(ValueError):
+            FillStyle(color=self._color, opacity=float('nan'))
 
 
 class TestGraphicObject(unittest.TestCase):

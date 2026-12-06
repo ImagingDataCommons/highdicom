@@ -1,6 +1,7 @@
 """Data Elements that are specific to the Presentation State IODs."""
 import datetime
 import logging
+import math
 from collections import defaultdict
 
 import numpy as np
@@ -209,7 +210,8 @@ def _check_style_opacity(opacity: float, name: str) -> float:
 
     """
     opacity = float(opacity)
-    if opacity < 0.0 or opacity > 1.0:
+    # The comparison is written such that it also fails for "not a number"
+    if not (0.0 <= opacity <= 1.0):
         raise ValueError(
             f'Argument "{name}" must be in the range 0.0 to 1.0.'
         )
@@ -236,7 +238,12 @@ def _check_style_shadow_offset(
         raise ValueError(
             'Argument "shadow_offset" must contain two values.'
         )
-    return float(shadow_offset[0]), float(shadow_offset[1])
+    offset_x, offset_y = float(shadow_offset[0]), float(shadow_offset[1])
+    if not (math.isfinite(offset_x) and math.isfinite(offset_y)):
+        raise ValueError(
+            'Argument "shadow_offset" must contain finite values.'
+        )
+    return offset_x, offset_y
 
 
 class TextStyle(Dataset):
@@ -516,8 +523,10 @@ class LineStyle(Dataset):
             )
 
         thickness = float(thickness)
-        if thickness <= 0.0:
-            raise ValueError('Argument "thickness" must be positive.')
+        if not math.isfinite(thickness) or thickness <= 0.0:
+            raise ValueError(
+                'Argument "thickness" must be a positive, finite number.'
+            )
         self.LineThickness = thickness
 
         dashing_style = LineDashingStyleValues(dashing_style)
@@ -528,8 +537,12 @@ class LineStyle(Dataset):
                     'Argument "line_pattern" is required if "dashing_style" '
                     'is "DASHED".'
                 )
-            if not isinstance(line_pattern, int):
+            if (
+                isinstance(line_pattern, bool) or
+                not isinstance(line_pattern, (int, np.integer))
+            ):
                 raise TypeError('Argument "line_pattern" must be an integer.')
+            line_pattern = int(line_pattern)
             if line_pattern < 0 or line_pattern > 0xFFFFFFFF:
                 raise ValueError(
                     'Argument "line_pattern" must be a 32 bit unsigned '
@@ -669,13 +682,13 @@ class FillStyle(Dataset):
                     'Argument "fill_pattern" is required if "fill_mode" is '
                     '"STIPPELED".'
                 )
-            if not isinstance(fill_pattern, bytes):
+            if not isinstance(fill_pattern, (bytes, bytearray)):
                 raise TypeError('Argument "fill_pattern" must be bytes.')
             if len(fill_pattern) != 128:
                 raise ValueError(
                     'Argument "fill_pattern" must contain exactly 128 bytes.'
                 )
-            self.FillPattern = fill_pattern
+            self.FillPattern = bytes(fill_pattern)
         elif fill_pattern is not None:
             raise ValueError(
                 'Argument "fill_pattern" may only be provided if "fill_mode" '
