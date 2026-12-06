@@ -34,6 +34,7 @@ from highdicom.pr import (
     AnnotationUnitsValues,
     BlendingDisplay,
     BlendingDisplayInput,
+    AdvancedBlendingPresentationState,
     BlendingModeValues,
     ColorSoftcopyPresentationState,
     GraphicAnnotation,
@@ -1011,6 +1012,116 @@ class TestBlendingDisplay(unittest.TestCase):
                 ],
                 relative_opacity=1.
             )
+
+
+class TestAdvancedBlendingPresentationState(unittest.TestCase):
+
+    def setUp(self):
+        super().setUp()
+        file_path = Path(__file__)
+        data_dir = file_path.parent.parent.joinpath('data')
+        self._sm_image = dcmread(
+            data_dir / 'test_files/sm_image_grayscale.dcm'
+        )
+        self._sm_image_reversed = dcmread(
+            data_dir / 'test_files/sm_image_grayscale_reversed.dcm'
+        )
+        self._ref_images = [self._sm_image, self._sm_image_reversed]
+        self._series_uid = UID()
+        self._sop_uid = UID()
+        self._blending = [
+            self._create_blending(i + 1, im)
+            for i, im in enumerate(self._ref_images)
+        ]
+        self._blending_display = BlendingDisplay(
+            blending_mode=BlendingModeValues.EQUAL,
+            blending_display_inputs=[
+                BlendingDisplayInput(blending_input_number=1),
+                BlendingDisplayInput(blending_input_number=2),
+            ]
+        )
+
+    @staticmethod
+    def _create_blending(blending_input_number, image):
+        luts = {
+            color: PaletteColorLUT(
+                first_mapped_value=0,
+                lut_data=np.arange(0, 256, dtype=np.uint16),
+                color=color
+            )
+            for color in ('red', 'green', 'blue')
+        }
+        return AdvancedBlending(
+            referenced_images=[image],
+            blending_input_number=blending_input_number,
+            voi_lut_transformations=[
+                SoftcopyVOILUTTransformation(
+                    window_center=12.,
+                    window_width=24.
+                )
+            ],
+            palette_color_lut_transformation=PaletteColorLUTTransformation(
+                red_lut=luts['red'],
+                green_lut=luts['green'],
+                blue_lut=luts['blue']
+            )
+        )
+
+    def _create_presentation_state(self, referenced_images):
+        return AdvancedBlendingPresentationState(
+            referenced_images=referenced_images,
+            blending=self._blending,
+            blending_display=[self._blending_display],
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='BLENDING',
+        )
+
+    def test_construction(self):
+        pr = self._create_presentation_state(self._ref_images)
+        assert pr.SOPClassUID == '1.2.840.10008.5.1.4.1.1.11.8'
+        assert pr.SeriesInstanceUID == self._series_uid
+        assert pr.SOPInstanceUID == self._sop_uid
+        assert pr.StudyInstanceUID == self._sm_image.StudyInstanceUID
+        assert pr.Modality == 'PR'
+        assert pr.ContentLabel == 'BLENDING'
+        assert len(pr.AdvancedBlendingSequence) == 2
+        assert len(pr.BlendingDisplaySequence) == 1
+
+    def test_frame_of_reference(self):
+        pr = self._create_presentation_state(self._ref_images)
+        # The Frame of Reference module is mandatory in this IOD
+        assert (
+            pr.FrameOfReferenceUID == self._sm_image.FrameOfReferenceUID
+        )
+        assert 'PositionReferenceIndicator' in pr
+        assert pr.PositionReferenceIndicator == getattr(
+            self._sm_image,
+            'PositionReferenceIndicator',
+            None
+        )
+
+        with BytesIO() as fp:
+            pr.save_as(fp)
+            fp.seek(0)
+            pr_read = dcmread(fp)
+        assert (
+            pr_read.FrameOfReferenceUID ==
+            self._sm_image.FrameOfReferenceUID
+        )
+        assert 'PositionReferenceIndicator' in pr_read
+
+    def test_frame_of_reference_mismatch(self):
+        other_image = deepcopy(self._sm_image_reversed)
+        other_image.FrameOfReferenceUID = UID()
+        with pytest.raises(ValueError):
+            self._create_presentation_state([self._sm_image, other_image])
 
 
 class TestXSoftcopyPresentationState(unittest.TestCase):
