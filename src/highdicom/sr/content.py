@@ -953,6 +953,75 @@ class ImageRegion(ScoordContentItem):
         self.ContentSequence = [source_image]
 
     @classmethod
+    def from_bounding_box(
+        cls,
+        bounding_box: Sequence[float],
+        source_image: SourceImageForRegion,
+        pixel_origin_interpretation: None | (
+            PixelOriginInterpretationValues | str
+        ) = None,
+    ) -> Self:
+        """Construct an image region from an axis-aligned bounding box.
+
+        The region is encoded with graphic type ``POLYLINE`` as a closed
+        rectangle, whose first and last points are both the top left hand
+        corner of the box.
+
+        Parameters
+        ----------
+        bounding_box: Sequence[float]
+            Coordinates of the bounding box in the order (left, top, right,
+            bottom), where 'left' and 'right' are the column coordinates of
+            the left and right sides of the box, respectively, and 'top' and
+            'bottom' are the row coordinates of its upper and lower sides.
+        source_image: highdicom.sr.SourceImageForRegion
+            source image to which `bounding_box` relates
+        pixel_origin_interpretation: Union[highdicom.sr.PixelOriginInterpretationValues, str, None], optional
+            whether pixel coordinates specified by `bounding_box` are defined
+            relative to the total pixel matrix or relative to an individual
+            frame of the source image. See the constructor for details.
+
+        Returns
+        -------
+        highdicom.sr.ImageRegion
+            Image region that represents the bounding box
+
+        Note
+        ----
+        An image region does not itself record that it is a bounding box as
+        opposed to, for example, the outline of a finding. To record this,
+        pass the code "Bounded by" (``pydicom.sr.codedict.codes.SCT.BoundedBy``)
+        from :dcm:`CID 219 <part16/sect_CID_219.html>` as the
+        ``geometric_purpose`` of the measurement group that references the
+        region, such as a
+        :class:`highdicom.sr.PlanarROIMeasurementsAndQualitativeEvaluations`.
+
+        """  # noqa: E501
+        if len(bounding_box) != 4:
+            raise ValueError(
+                'Argument "bounding_box" must contain four values.'
+            )
+        left, top, right, bottom = (float(v) for v in bounding_box)
+        if right <= left or bottom <= top:
+            raise ValueError(
+                'The bottom right hand corner of the bounding box must be '
+                'below and to the right of the top left hand corner.'
+            )
+        graphic_data = np.array([
+            [left, top],
+            [right, top],
+            [right, bottom],
+            [left, bottom],
+            [left, top],
+        ])
+        return cls(
+            graphic_type=GraphicTypeValues.POLYLINE,
+            graphic_data=graphic_data,
+            source_image=source_image,
+            pixel_origin_interpretation=pixel_origin_interpretation,
+        )
+
+    @classmethod
     def from_dataset(
         cls,
         dataset: Dataset,
