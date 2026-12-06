@@ -1101,6 +1101,54 @@ preferred for storing annotations for clinical or research purposes.
     # Save the GSPS file
     gsps.save_as('gsps.dcm')
 
+By default, every object in a graphic layer is rendered with the display color
+of that layer. To give an individual object its own appearance, pass a
+:class:`highdicom.pr.LineStyle` or :class:`highdicom.pr.FillStyle` to a
+graphic object, or a :class:`highdicom.pr.TextStyle` to a text object. These
+are recommendations to the application that renders the presentation state,
+and not all applications follow them.
+
+.. code-block:: python
+
+    import highdicom as hd
+
+    import numpy as np
+
+
+    red = hd.color.CIELabColor.from_string('red')
+
+    # A dashed red polyline that is two pixels thick
+    polyline = hd.pr.GraphicObject(
+        graphic_type=hd.pr.GraphicTypeValues.POLYLINE,
+        graphic_data=np.array([
+            [10.0, 10.0],
+            [20.0, 10.0],
+            [20.0, 20.0],
+            [10.0, 20.0]]
+        ),
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        line_style=hd.pr.LineStyle(
+            color=red,
+            thickness=2.0,
+            dashing_style=hd.pr.LineDashingStyleValues.DASHED,
+            line_pattern=0x00FF,
+        ),
+    )
+
+    # Bold red text. A text style used with a bounding box must also say how
+    # the text is aligned within the box
+    text = hd.pr.TextObject(
+        text_value='Important Finding!',
+        bounding_box=(30.0, 30.0, 40.0, 40.0),  # left, top, right, bottom
+        units=hd.pr.AnnotationUnitsValues.PIXEL,
+        text_style=hd.pr.TextStyle(
+            color=red,
+            bold=True,
+            horizontal_alignment=hd.pr.HorizontalAlignmentValues.LEFT,
+            vertical_alignment=hd.pr.VerticalAlignmentValues.TOP,
+        ),
+    )
+
 
 .. _creation-legacy:
 

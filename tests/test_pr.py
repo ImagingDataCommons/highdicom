@@ -36,15 +36,23 @@ from highdicom.pr import (
     BlendingDisplayInput,
     BlendingModeValues,
     ColorSoftcopyPresentationState,
+    FillModeValues,
+    FillStyle,
     GraphicAnnotation,
     GraphicGroup,
     GraphicLayer,
     GraphicObject,
     GraphicTypeValues,
     GrayscaleSoftcopyPresentationState,
+    HorizontalAlignmentValues,
+    LineDashingStyleValues,
+    LineStyle,
     PseudoColorSoftcopyPresentationState,
+    ShadowStyleValues,
     SoftcopyVOILUTTransformation,
     TextObject,
+    TextStyle,
+    VerticalAlignmentValues,
 )
 
 from tests.utils import write_and_read_dataset
@@ -170,6 +178,271 @@ class TestSoftcopyVOILUTTransformation(unittest.TestCase):
             referenced_images=ReferencedImageSequence(self._ct_series)
         )
         assert len(lut.ReferencedImageSequence) == len(self._ct_series)
+
+
+class TestTextStyle(unittest.TestCase):
+
+    def setUp(self):
+        super().setUp()
+        self._color = CIELabColor.from_string('red')
+        self._shadow_color = CIELabColor.from_string('blue')
+
+    def test_construction_basic(self):
+        style = TextStyle(color=self._color)
+        assert style.color.value == self._color.value
+        assert style.TextColorCIELabValue == list(self._color.value)
+        assert style.css_font_name == 'sans-serif'
+        assert style.font_name is None
+        assert 'FontNameType' not in style
+        assert style.horizontal_alignment is None
+        assert style.vertical_alignment is None
+        assert not style.bold
+        assert not style.italic
+        assert not style.underlined
+        assert style.Bold == 'N'
+        assert style.Italic == 'N'
+        assert style.Underlined == 'N'
+        assert style.shadow_style == ShadowStyleValues.OFF
+        for keyword in (
+            'ShadowOffsetX',
+            'ShadowOffsetY',
+            'ShadowColorCIELabValue',
+            'ShadowOpacity',
+        ):
+            assert keyword not in style
+
+    def test_construction_full(self):
+        style = TextStyle(
+            color=self._color,
+            css_font_name='monospace',
+            font_name='Courier',
+            horizontal_alignment=HorizontalAlignmentValues.LEFT,
+            vertical_alignment='BOTTOM',
+            bold=True,
+            italic=True,
+            underlined=True,
+            shadow_style=ShadowStyleValues.OUTLINED,
+            shadow_offset=(1.0, 2.0),
+            shadow_color=self._shadow_color,
+            shadow_opacity=0.5,
+        )
+        assert style.css_font_name == 'monospace'
+        assert style.font_name == 'Courier'
+        assert style.FontNameType == 'ISO_32000'
+        assert style.horizontal_alignment == HorizontalAlignmentValues.LEFT
+        assert style.vertical_alignment == VerticalAlignmentValues.BOTTOM
+        assert style.bold
+        assert style.italic
+        assert style.underlined
+        assert style.shadow_style == ShadowStyleValues.OUTLINED
+        assert style.ShadowOffsetX == 1.0
+        assert style.ShadowOffsetY == 2.0
+        assert style.ShadowColorCIELabValue == list(self._shadow_color.value)
+        assert style.ShadowOpacity == 0.5
+
+    def test_color_wrong_type(self):
+        with pytest.raises(TypeError):
+            TextStyle(color=(255, 0, 0))
+
+    def test_shadow_missing_parameters(self):
+        with pytest.raises(ValueError):
+            TextStyle(
+                color=self._color,
+                shadow_style=ShadowStyleValues.NORMAL,
+                shadow_offset=(1.0, 2.0),
+            )
+
+    def test_shadow_parameters_without_shadow(self):
+        with pytest.raises(ValueError):
+            TextStyle(
+                color=self._color,
+                shadow_opacity=0.5,
+            )
+
+    def test_shadow_opacity_out_of_range(self):
+        with pytest.raises(ValueError):
+            TextStyle(
+                color=self._color,
+                shadow_style=ShadowStyleValues.NORMAL,
+                shadow_offset=(1.0, 2.0),
+                shadow_color=self._shadow_color,
+                shadow_opacity=1.5,
+            )
+
+    def test_shadow_offset_wrong_number(self):
+        with pytest.raises(ValueError):
+            TextStyle(
+                color=self._color,
+                shadow_style=ShadowStyleValues.NORMAL,
+                shadow_offset=(1.0, 2.0, 3.0),
+                shadow_color=self._shadow_color,
+                shadow_opacity=0.5,
+            )
+
+    def test_invalid_alignment(self):
+        with pytest.raises(ValueError):
+            TextStyle(color=self._color, horizontal_alignment='TOP')
+
+
+class TestLineStyle(unittest.TestCase):
+
+    def setUp(self):
+        super().setUp()
+        self._color = CIELabColor.from_string('red')
+        self._off_color = CIELabColor.from_string('white')
+        self._shadow_color = CIELabColor.from_string('blue')
+
+    def test_construction_basic(self):
+        style = LineStyle(color=self._color)
+        assert style.color.value == self._color.value
+        assert style.PatternOnColorCIELabValue == list(self._color.value)
+        assert style.thickness == 1.0
+        assert style.opacity == 1.0
+        assert style.dashing_style == LineDashingStyleValues.SOLID
+        assert style.line_pattern is None
+        assert style.shadow_style == ShadowStyleValues.OFF
+        assert 'PatternOffColorCIELabValue' not in style
+        assert 'PatternOffOpacity' not in style
+        # All of these are Type 1 within a line style, whatever the shadow
+        # style
+        assert style.ShadowOffsetX == 0.0
+        assert style.ShadowOffsetY == 0.0
+        assert len(style.ShadowColorCIELabValue) == 3
+        assert style.ShadowOpacity == 0.0
+
+    def test_construction_dashed(self):
+        style = LineStyle(
+            color=self._color,
+            thickness=2.5,
+            opacity=0.75,
+            dashing_style='DASHED',
+            line_pattern=0x00FF,
+            off_color=self._off_color,
+            off_opacity=0.25,
+        )
+        assert style.thickness == 2.5
+        assert style.opacity == 0.75
+        assert style.dashing_style == LineDashingStyleValues.DASHED
+        assert style.line_pattern == 0x00FF
+        assert style.PatternOffColorCIELabValue == list(self._off_color.value)
+        assert style.PatternOffOpacity == 0.25
+
+    def test_construction_shadow(self):
+        style = LineStyle(
+            color=self._color,
+            shadow_style=ShadowStyleValues.NORMAL,
+            shadow_offset=(1.0, 2.0),
+            shadow_color=self._shadow_color,
+            shadow_opacity=0.5,
+        )
+        assert style.shadow_style == ShadowStyleValues.NORMAL
+        assert style.ShadowOffsetX == 1.0
+        assert style.ShadowOffsetY == 2.0
+        assert style.ShadowColorCIELabValue == list(self._shadow_color.value)
+        assert style.ShadowOpacity == 0.5
+
+    def test_color_wrong_type(self):
+        with pytest.raises(TypeError):
+            LineStyle(color='red')
+
+    def test_thickness_not_positive(self):
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, thickness=0.0)
+
+    def test_opacity_out_of_range(self):
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, opacity=-0.1)
+
+    def test_dashed_without_pattern(self):
+        with pytest.raises(ValueError):
+            LineStyle(
+                color=self._color,
+                dashing_style=LineDashingStyleValues.DASHED,
+            )
+
+    def test_pattern_without_dashed(self):
+        with pytest.raises(ValueError):
+            LineStyle(color=self._color, line_pattern=0x00FF)
+
+    def test_pattern_out_of_range(self):
+        with pytest.raises(ValueError):
+            LineStyle(
+                color=self._color,
+                dashing_style=LineDashingStyleValues.DASHED,
+                line_pattern=2 ** 32,
+            )
+
+    def test_shadow_missing_parameters(self):
+        with pytest.raises(ValueError):
+            LineStyle(
+                color=self._color,
+                shadow_style=ShadowStyleValues.OUTLINED,
+            )
+
+
+class TestFillStyle(unittest.TestCase):
+
+    def setUp(self):
+        super().setUp()
+        self._color = CIELabColor.from_string('red')
+        self._off_color = CIELabColor.from_string('white')
+        self._pattern = bytes([0xAA, 0x55] * 64)
+
+    def test_construction_basic(self):
+        style = FillStyle(color=self._color)
+        assert style.color.value == self._color.value
+        assert style.PatternOnColorCIELabValue == list(self._color.value)
+        assert style.opacity == 1.0
+        assert style.PatternOffOpacity == 0.0
+        assert style.fill_mode == FillModeValues.SOLID
+        assert style.fill_pattern is None
+        assert 'PatternOffColorCIELabValue' not in style
+
+    def test_construction_stippled(self):
+        style = FillStyle(
+            color=self._color,
+            opacity=0.5,
+            off_color=self._off_color,
+            off_opacity=0.25,
+            fill_mode='STIPPELED',
+            fill_pattern=self._pattern,
+        )
+        assert style.opacity == 0.5
+        assert style.PatternOffOpacity == 0.25
+        assert style.PatternOffColorCIELabValue == list(self._off_color.value)
+        assert style.fill_mode == FillModeValues.STIPPELED
+        assert style.fill_pattern == self._pattern
+
+    def test_color_wrong_type(self):
+        with pytest.raises(TypeError):
+            FillStyle(color=[0, 0, 0])
+
+    def test_stippled_without_pattern(self):
+        with pytest.raises(ValueError):
+            FillStyle(
+                color=self._color,
+                fill_mode=FillModeValues.STIPPELED,
+            )
+
+    def test_pattern_without_stippled(self):
+        with pytest.raises(ValueError):
+            FillStyle(color=self._color, fill_pattern=self._pattern)
+
+    def test_pattern_wrong_length(self):
+        with pytest.raises(ValueError):
+            FillStyle(
+                color=self._color,
+                fill_mode=FillModeValues.STIPPELED,
+                fill_pattern=bytes(64),
+            )
+
+    def test_pattern_wrong_type(self):
+        with pytest.raises(TypeError):
+            FillStyle(
+                color=self._color,
+                fill_mode=FillModeValues.STIPPELED,
+                fill_pattern=[0] * 128,
+            )
 
 
 class TestGraphicObject(unittest.TestCase):
@@ -355,6 +628,76 @@ class TestGraphicObject(unittest.TestCase):
                 is_filled=True
             )
 
+    def test_no_styles(self):
+        ann = GraphicObject(
+            graphic_type=GraphicTypeValues.CIRCLE,
+            graphic_data=self._circle,
+            units=AnnotationUnitsValues.PIXEL,
+        )
+        assert ann.line_style is None
+        assert ann.fill_style is None
+        assert 'LineStyleSequence' not in ann
+        assert 'FillStyleSequence' not in ann
+
+    def test_line_style(self):
+        line_style = LineStyle(color=CIELabColor.from_string('red'))
+        ann = GraphicObject(
+            graphic_type=GraphicTypeValues.POLYLINE,
+            graphic_data=self._polyline,
+            units=AnnotationUnitsValues.PIXEL,
+            line_style=line_style,
+        )
+        assert len(ann.LineStyleSequence) == 1
+        assert isinstance(ann.line_style, LineStyle)
+        assert ann.line_style.color.value == line_style.color.value
+        assert ann.fill_style is None
+
+    def test_line_style_wrong_type(self):
+        with pytest.raises(TypeError):
+            GraphicObject(
+                graphic_type=GraphicTypeValues.POLYLINE,
+                graphic_data=self._polyline,
+                units=AnnotationUnitsValues.PIXEL,
+                line_style=FillStyle(color=CIELabColor.from_string('red')),
+            )
+
+    def test_fill_style(self):
+        fill_style = FillStyle(
+            color=CIELabColor.from_string('green'),
+            opacity=0.5,
+        )
+        ann = GraphicObject(
+            graphic_type=GraphicTypeValues.CIRCLE,
+            graphic_data=self._circle,
+            units=AnnotationUnitsValues.PIXEL,
+            is_filled=True,
+            fill_style=fill_style,
+        )
+        assert len(ann.FillStyleSequence) == 1
+        assert isinstance(ann.fill_style, FillStyle)
+        assert ann.fill_style.opacity == 0.5
+        assert ann.line_style is None
+
+    def test_fill_style_not_filled(self):
+        with pytest.raises(ValueError):
+            GraphicObject(
+                graphic_type=GraphicTypeValues.CIRCLE,
+                graphic_data=self._circle,
+                units=AnnotationUnitsValues.PIXEL,
+                is_filled=False,
+                fill_style=FillStyle(color=CIELabColor.from_string('green')),
+            )
+
+    def test_fill_style_wrong_type(self):
+        with pytest.raises(TypeError):
+            GraphicObject(
+                graphic_type=GraphicTypeValues.CIRCLE,
+                graphic_data=self._circle,
+                units=AnnotationUnitsValues.PIXEL,
+                is_filled=True,
+                fill_style=LineStyle(color=CIELabColor.from_string('green')),
+            )
+
 
 class TestTextObject(unittest.TestCase):
 
@@ -469,6 +812,79 @@ class TestTextObject(unittest.TestCase):
                 text_value=self._text,
                 anchor_point=(1.0, 3.0),
                 units=AnnotationUnitsValues.DISPLAY
+            )
+
+    def test_no_text_style(self):
+        text_obj = TextObject(
+            text_value=self._text,
+            units=AnnotationUnitsValues.PIXEL,
+            anchor_point=self._anchor_point,
+        )
+        assert text_obj.text_style is None
+        assert 'TextStyleSequence' not in text_obj
+
+    def test_text_style_anchor_point(self):
+        text_style = TextStyle(
+            color=CIELabColor.from_string('red'),
+            bold=True,
+        )
+        text_obj = TextObject(
+            text_value=self._text,
+            units=AnnotationUnitsValues.PIXEL,
+            anchor_point=self._anchor_point,
+            text_style=text_style,
+        )
+        assert len(text_obj.TextStyleSequence) == 1
+        assert isinstance(text_obj.text_style, TextStyle)
+        assert text_obj.text_style.bold
+        assert text_obj.text_style.color.value == text_style.color.value
+
+    def test_text_style_bounding_box(self):
+        text_style = TextStyle(
+            color=CIELabColor.from_string('red'),
+            horizontal_alignment=HorizontalAlignmentValues.RIGHT,
+            vertical_alignment=VerticalAlignmentValues.TOP,
+        )
+        text_obj = TextObject(
+            text_value=self._text,
+            units=AnnotationUnitsValues.PIXEL,
+            bounding_box=self._bounding_box,
+            text_style=text_style,
+        )
+        style = text_obj.text_style
+        assert style.horizontal_alignment == HorizontalAlignmentValues.RIGHT
+        assert style.vertical_alignment == VerticalAlignmentValues.TOP
+
+    def test_text_style_bounding_box_without_alignment(self):
+        with pytest.raises(ValueError):
+            TextObject(
+                text_value=self._text,
+                units=AnnotationUnitsValues.PIXEL,
+                bounding_box=self._bounding_box,
+                text_style=TextStyle(color=CIELabColor.from_string('red')),
+            )
+
+    def test_text_style_alignment_without_bounding_box(self):
+        text_style = TextStyle(
+            color=CIELabColor.from_string('red'),
+            horizontal_alignment=HorizontalAlignmentValues.RIGHT,
+            vertical_alignment=VerticalAlignmentValues.TOP,
+        )
+        with pytest.raises(ValueError):
+            TextObject(
+                text_value=self._text,
+                units=AnnotationUnitsValues.PIXEL,
+                anchor_point=self._anchor_point,
+                text_style=text_style,
+            )
+
+    def test_text_style_wrong_type(self):
+        with pytest.raises(TypeError):
+            TextObject(
+                text_value=self._text,
+                units=AnnotationUnitsValues.PIXEL,
+                anchor_point=self._anchor_point,
+                text_style=LineStyle(color=CIELabColor.from_string('red')),
             )
 
 
@@ -2503,3 +2919,92 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
         )
         assert np.array_equal(b_lut_data, b_lut_data_retrieved)
         assert pr.BluePaletteColorLookupTableDescriptor == blue_descriptor
+
+    def test_construction_with_styles(self):
+        text_color = CIELabColor.from_string('yellow')
+        line_color = CIELabColor.from_string('red')
+        fill_color = CIELabColor.from_string('green')
+        text_object = TextObject(
+            text_value=self._text_value,
+            units=AnnotationUnitsValues.PIXEL,
+            bounding_box=self._bounding_box,
+            text_style=TextStyle(
+                color=text_color,
+                horizontal_alignment=HorizontalAlignmentValues.CENTER,
+                vertical_alignment=VerticalAlignmentValues.CENTER,
+                bold=True,
+            ),
+        )
+        graphic_object = GraphicObject(
+            graphic_type=GraphicTypeValues.CIRCLE,
+            graphic_data=self._circle,
+            units=AnnotationUnitsValues.PIXEL,
+            is_filled=True,
+            line_style=LineStyle(
+                color=line_color,
+                thickness=2.0,
+                dashing_style=LineDashingStyleValues.DASHED,
+                line_pattern=0x00FF,
+            ),
+            fill_style=FillStyle(color=fill_color, opacity=0.5),
+        )
+        annotation = GraphicAnnotation(
+            referenced_images=self._ct_series,
+            graphic_layer=self._layer,
+            graphic_objects=[graphic_object],
+            text_objects=[text_object],
+        )
+        pr = GrayscaleSoftcopyPresentationState(
+            referenced_images=self._ct_series,
+            series_instance_uid=self._series_uid,
+            series_number=123,
+            sop_instance_uid=self._sop_uid,
+            instance_number=456,
+            manufacturer='Foo Corp.',
+            manufacturer_model_name='Bar, Mark 2',
+            software_versions='0.0.1',
+            device_serial_number='12345',
+            content_label='DOODLE',
+            graphic_layers=[self._layer],
+            graphic_annotations=[annotation],
+        )
+
+        # The styles must survive being written to, and read back from, a file
+        with BytesIO() as fp:
+            pr.save_as(fp)
+            fp.seek(0)
+            pr_read = dcmread(fp)
+
+        ann_read = pr_read.GraphicAnnotationSequence[0]
+
+        text_read = ann_read.TextObjectSequence[0]
+        assert len(text_read.TextStyleSequence) == 1
+        text_style_read = text_read.TextStyleSequence[0]
+        assert text_style_read.TextColorCIELabValue == list(text_color.value)
+        assert text_style_read.CSSFontName == 'sans-serif'
+        assert text_style_read.HorizontalAlignment == 'CENTER'
+        assert text_style_read.VerticalAlignment == 'CENTER'
+        assert text_style_read.Bold == 'Y'
+        assert text_style_read.ShadowStyle == 'OFF'
+
+        graphic_read = ann_read.GraphicObjectSequence[0]
+        assert len(graphic_read.LineStyleSequence) == 1
+        line_style_read = graphic_read.LineStyleSequence[0]
+        assert (
+            line_style_read.PatternOnColorCIELabValue ==
+            list(line_color.value)
+        )
+        assert line_style_read.LineThickness == 2.0
+        assert line_style_read.LineDashingStyle == 'DASHED'
+        assert line_style_read.LinePattern == 0x00FF
+        assert line_style_read.ShadowStyle == 'OFF'
+
+        assert graphic_read.GraphicFilled == 'Y'
+        assert len(graphic_read.FillStyleSequence) == 1
+        fill_style_read = graphic_read.FillStyleSequence[0]
+        assert (
+            fill_style_read.PatternOnColorCIELabValue ==
+            list(fill_color.value)
+        )
+        assert fill_style_read.PatternOnOpacity == 0.5
+        assert fill_style_read.FillMode == 'SOLID'
