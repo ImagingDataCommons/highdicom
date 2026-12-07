@@ -277,6 +277,48 @@ This example uses an :class:`highdicom.sr.ImageRegion3D` as the
         qualitative_evaluations=[...],
     )
 
+A region is often a bounding box around a finding, for example when it is the
+output of a detection algorithm, and not the outline of the finding itself.
+:meth:`highdicom.sr.ImageRegion.from_bounding_box` creates the region from the
+sides of the box. To record that the region is a bounding box, pass the code
+"Bounded by" as the ``geometric_purpose`` of the measurement group. Other
+purposes, such as "Center" and "Outline", are listed in
+:dcm:`CID 219 <part16/sect_CID_219.html>`.
+
+.. code-block:: python
+
+    import highdicom as hd
+    from pydicom import dcmread
+    from pydicom.sr.codedict import codes
+
+    im = dcmread('/path/to/file.dcm')
+
+    # A tracking identifier for this measurement group
+    tracking_id = hd.sr.TrackingIdentifier(
+        identifier='Detection0001',
+        uid=hd.UID(),
+    )
+
+    # Define the bounding box using image coordinates
+    region = hd.sr.ImageRegion.from_bounding_box(
+        bounding_box=(30.0, 40.0, 60.0, 80.0),  # left, top, right, bottom
+        source_image=hd.sr.SourceImageForRegion.from_source_image(im),
+    )
+
+    # Construct the measurement group
+    group = hd.sr.PlanarROIMeasurementsAndQualitativeEvaluations(
+        referenced_region=region,
+        tracking_identifier=tracking_id,
+        finding_type=codes.SCT.Nodule,
+        geometric_purpose=codes.SCT.BoundedBy,
+    )
+
+When reading a report, the ``geometric_purpose`` parameter of
+:meth:`highdicom.sr.MeasurementReport.get_planar_roi_measurement_groups` and
+:meth:`highdicom.sr.MeasurementReport.get_volumetric_roi_measurement_groups`
+finds the groups with a given purpose, and the ``geometric_purpose`` property
+of a group returns it.
+
 The final example uses an :class:`highdicom.sr.ReferencedSegmentationFrame` as
 the ``referenced_segment``:
 

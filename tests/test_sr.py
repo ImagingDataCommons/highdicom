@@ -266,6 +266,93 @@ class TestImageRegion(unittest.TestCase):
                 pixel_origin_interpretation=pixel_origin_interpretation
             )
 
+    def test_from_bounding_box(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',
+            referenced_sop_instance_uid=generate_uid()
+        )
+        region = ImageRegion.from_bounding_box(
+            bounding_box=(10.0, 20.0, 30.0, 50.0),
+            source_image=source_image
+        )
+        assert isinstance(region, ImageRegion)
+        assert region.graphic_type == GraphicTypeValues.POLYLINE
+        expected_graphic_data = np.array([
+            [10.0, 20.0],
+            [30.0, 20.0],
+            [30.0, 50.0],
+            [10.0, 50.0],
+            [10.0, 20.0],
+        ])
+        np.testing.assert_array_equal(region.value, expected_graphic_data)
+        ref_sop_item = region.ContentSequence[0].ReferencedSOPSequence[0]
+        assert (
+            ref_sop_item.ReferencedSOPInstanceUID ==
+            source_image.ReferencedSOPSequence[0].ReferencedSOPInstanceUID
+        )
+        with pytest.raises(AttributeError):
+            region.PixelOriginInterpretation  # noqa: B018
+
+    def test_from_bounding_box_sm_image(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.77.1.6',
+            referenced_sop_instance_uid=generate_uid(),
+            referenced_frame_numbers=[1]
+        )
+        pixel_origin_interpretation = PixelOriginInterpretationValues.FRAME
+        region = ImageRegion.from_bounding_box(
+            bounding_box=[1, 2, 3, 4],
+            source_image=source_image,
+            pixel_origin_interpretation=pixel_origin_interpretation
+        )
+        assert (
+            region.PixelOriginInterpretation ==
+            pixel_origin_interpretation.value
+        )
+
+    def test_from_bounding_box_wrong_number(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',
+            referenced_sop_instance_uid=generate_uid()
+        )
+        with pytest.raises(ValueError):
+            ImageRegion.from_bounding_box(
+                bounding_box=(10.0, 20.0, 30.0),
+                source_image=source_image
+            )
+
+    def test_from_bounding_box_not_finite(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',
+            referenced_sop_instance_uid=generate_uid()
+        )
+        for bounding_box in (
+            (float('nan'), 20.0, 30.0, 50.0),
+            (10.0, 20.0, float('nan'), 50.0),
+            (10.0, 20.0, float('inf'), 50.0),
+        ):
+            with pytest.raises(ValueError):
+                ImageRegion.from_bounding_box(
+                    bounding_box=bounding_box,
+                    source_image=source_image
+                )
+
+    def test_from_bounding_box_wrong_order(self):
+        source_image = SourceImageForRegion(
+            referenced_sop_class_uid='1.2.840.10008.5.1.4.1.1.2',
+            referenced_sop_instance_uid=generate_uid()
+        )
+        with pytest.raises(ValueError):
+            ImageRegion.from_bounding_box(
+                bounding_box=(30.0, 20.0, 10.0, 50.0),
+                source_image=source_image
+            )
+        with pytest.raises(ValueError):
+            ImageRegion.from_bounding_box(
+                bounding_box=(10.0, 50.0, 30.0, 20.0),
+                source_image=source_image
+            )
+
 
 class TestVolumeSurface(unittest.TestCase):
 
@@ -4888,6 +4975,95 @@ class TestMeasurementReport(unittest.TestCase):
             tracking_uid=generate_uid()
         )
         assert len(matches) == 0
+
+    def test_planar_groups_by_geometric_purpose(self):
+        bounding_box_group = PlanarROIMeasurementsAndQualitativeEvaluations(
+            tracking_identifier=TrackingIdentifier(
+                uid=generate_uid(),
+                identifier='bounding box'
+            ),
+            referenced_region=self._region,
+            finding_type=self._finding_type,
+            geometric_purpose=codes.SCT.BoundedBy,
+        )
+        assert bounding_box_group.geometric_purpose == codes.SCT.BoundedBy
+        assert self._roi_group.geometric_purpose is None
+
+        measurement_report = MeasurementReport(
+            observation_context=self._observation_context,
+            procedure_reported=self._procedure_reported,
+            imaging_measurements=[self._roi_group, bounding_box_group]
+        )
+        for report in (
+            measurement_report,
+            MeasurementReport.from_sequence(measurement_report),
+        ):
+            matches = report.get_planar_roi_measurement_groups()
+            assert len(matches) == 2
+
+            matches = report.get_planar_roi_measurement_groups(
+                geometric_purpose=codes.SCT.BoundedBy
+            )
+            assert len(matches) == 1
+            assert matches[0].geometric_purpose == codes.SCT.BoundedBy
+            assert (
+                matches[0].tracking_uid ==
+                bounding_box_group.tracking_uid
+            )
+
+            matches = report.get_planar_roi_measurement_groups(
+                geometric_purpose=codes.DCM.Center
+            )
+            assert len(matches) == 0
+
+            matches = report.get_planar_roi_measurement_groups(
+                finding_type=self._finding_type,
+                geometric_purpose=codes.SCT.BoundedBy
+            )
+            assert len(matches) == 1
+
+            matches = report.get_planar_roi_measurement_groups(
+                finding_type=codes.SCT.Tissue,
+                geometric_purpose=codes.SCT.BoundedBy
+            )
+            assert len(matches) == 0
+
+    def test_volumetric_groups_by_geometric_purpose(self):
+        outline_group = VolumetricROIMeasurementsAndQualitativeEvaluations(
+            tracking_identifier=TrackingIdentifier(
+                uid=generate_uid(),
+                identifier='outline'
+            ),
+            referenced_regions=[self._region],
+            finding_type=self._finding_type,
+            geometric_purpose=codes.DCM.Outline,
+        )
+        assert outline_group.geometric_purpose == codes.DCM.Outline
+        assert self._roi_group_3d.geometric_purpose is None
+
+        measurement_report = MeasurementReport(
+            observation_context=self._observation_context,
+            procedure_reported=self._procedure_reported,
+            imaging_measurements=[self._roi_group_3d, outline_group]
+        )
+        for report in (
+            measurement_report,
+            MeasurementReport.from_sequence(measurement_report),
+        ):
+            matches = report.get_volumetric_roi_measurement_groups()
+            assert len(matches) == 2
+
+            matches = report.get_volumetric_roi_measurement_groups(
+                geometric_purpose=codes.DCM.Outline
+            )
+            assert len(matches) == 1
+            assert matches[0].geometric_purpose == codes.DCM.Outline
+            assert matches[0].tracking_uid == outline_group.tracking_uid
+
+            matches = report.get_volumetric_roi_measurement_groups(
+                geometric_purpose=codes.SCT.BoundedBy
+            )
+            assert len(matches) == 0
 
     def test_from_sequence(self):
         measurement_report = MeasurementReport(

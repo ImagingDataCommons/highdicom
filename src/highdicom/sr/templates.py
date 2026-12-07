@@ -3646,6 +3646,30 @@ class _ROIMeasurementsAndQualitativeEvaluations(
                         f'allowed in {self.__class__.__name__}.'
                     )
 
+    @property
+    def geometric_purpose(self) -> CodedConcept | None:
+        """Union[highdicom.sr.CodedConcept, None]:
+        geometric purpose of the region of interest, for example "Bounded by"
+        for a bounding box (see :dcm:`CID 219 <part16/sect_CID_219.html>`
+        "Geometry Graphical Representation")
+
+        """
+        root_item = self[0]
+        matches = find_content_items(
+            root_item,
+            name=codes.DCM.GeometricPurposeOfRegion,
+            value_type=ValueTypeValues.CODE
+        )
+        if len(matches) > 1:
+            logger.warning(
+                'found more than one "Geometric purpose of region" content '
+                'item in "ROI Measurements and Qualitative Evaluations" '
+                'template'
+            )
+        if len(matches) > 0:
+            return matches[0].value
+        return None
+
 
 class PlanarROIMeasurementsAndQualitativeEvaluations(
     _ROIMeasurementsAndQualitativeEvaluations
@@ -4814,7 +4838,8 @@ class MeasurementReport(Template):
             GraphicTypeValues | GraphicTypeValues3D
         ) = None,
         referenced_sop_instance_uid: str | None = None,
-        referenced_sop_class_uid: str | None = None
+        referenced_sop_class_uid: str | None = None,
+        geometric_purpose: CodedConcept | Code | None = None,
     ) -> list[PlanarROIMeasurementsAndQualitativeEvaluations]:
         """Get imaging measurement groups of planar regions of interest.
 
@@ -4843,6 +4868,11 @@ class MeasurementReport(Template):
             SOP Class UID of the referenced instance, which may be a
             segmentation image, source image for the region or segmentation, or
             RT struct, depending on `reference_type`
+        geometric_purpose: Union[highdicom.sr.CodedConcept, pydicom.sr.coding.Code, None], optional
+            Geometric purpose of the region of interest, for example "Bounded
+            by" for a bounding box (see
+            :dcm:`CID 219 <part16/sect_CID_219.html>`
+            "Geometry Graphical Representation" for options)
 
         Returns
         -------
@@ -4944,6 +4974,14 @@ class MeasurementReport(Template):
                     relationship_type=RelationshipTypeValues.HAS_OBS_CONTEXT
                 )
                 matches.append(matches_tracking_uid)
+            if geometric_purpose is not None:
+                matches_geometric_purpose = _contains_code_items(
+                    group_item,
+                    name=codes.DCM.GeometricPurposeOfRegion,
+                    value=geometric_purpose,
+                    relationship_type=RelationshipTypeValues.CONTAINS
+                )
+                matches.append(matches_geometric_purpose)
 
             # Remaining checks all relate to the single content item that
             # describes the ROI reference
@@ -5050,7 +5088,8 @@ class MeasurementReport(Template):
         reference_type: CodedConcept | Code | None = None,
         graphic_type: GraphicTypeValues3D | None = None,
         referenced_sop_instance_uid: str | None = None,
-        referenced_sop_class_uid: str | None = None
+        referenced_sop_class_uid: str | None = None,
+        geometric_purpose: CodedConcept | Code | None = None,
     ) -> list[VolumetricROIMeasurementsAndQualitativeEvaluations]:
         """Get imaging measurement groups of volumetric regions of interest.
 
@@ -5080,6 +5119,11 @@ class MeasurementReport(Template):
             SOP Class UID of the referenced instance, which may be a
             segmentation image, source image for the region or segmentation, or
             RT struct, depending on `reference_type`
+        geometric_purpose: Union[highdicom.sr.CodedConcept, pydicom.sr.coding.Code, None], optional
+            Geometric purpose of the region of interest, for example "Bounded
+            by" for a bounding box (see
+            :dcm:`CID 219 <part16/sect_CID_219.html>`
+            "Geometry Graphical Representation" for options)
 
         Returns
         -------
@@ -5200,6 +5244,14 @@ class MeasurementReport(Template):
                     relationship_type=RelationshipTypeValues.HAS_OBS_CONTEXT
                 )
                 matches.append(matches_tracking_uid)
+            if geometric_purpose is not None:
+                matches_geometric_purpose = _contains_code_items(
+                    group_item,
+                    name=codes.DCM.GeometricPurposeOfRegion,
+                    value=geometric_purpose,
+                    relationship_type=RelationshipTypeValues.CONTAINS
+                )
+                matches.append(matches_geometric_purpose)
 
             # Remaining checks all relate to the content items that
             # describes the ROI reference
