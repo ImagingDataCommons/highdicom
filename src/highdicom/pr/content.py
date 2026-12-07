@@ -1,6 +1,7 @@
 """Data Elements that are specific to the Presentation State IODs."""
 import datetime
 import logging
+import math
 from collections import defaultdict
 
 import numpy as np
@@ -29,8 +30,13 @@ from highdicom.enum import (
 from highdicom.pr.enum import (
     AnnotationUnitsValues,
     BlendingModeValues,
+    FillModeValues,
     GraphicTypeValues,
+    HorizontalAlignmentValues,
+    LineDashingStyleValues,
+    ShadowStyleValues,
     TextJustificationValues,
+    VerticalAlignmentValues,
 )
 from highdicom.sr.coding import CodedConcept
 from highdicom.uid import UID
@@ -163,6 +169,553 @@ class GraphicGroup(Dataset):
         return self.GraphicGroupID
 
 
+def _check_style_color(color: CIELabColor, name: str) -> list[int]:
+    """Check a color parameter and return the value to store.
+
+    Parameters
+    ----------
+    color: highdicom.color.CIELabColor
+        Color to check.
+    name: str
+        Name of the parameter, used in error messages.
+
+    Returns
+    -------
+    list[int]
+        Triplet of unsigned 16 bit integers to store in the dataset.
+
+    """
+    if not isinstance(color, CIELabColor):
+        raise TypeError(
+            f'Argument "{name}" must be of type '
+            'highdicom.color.CIELabColor.'
+        )
+    return list(color.value)
+
+
+def _check_style_opacity(opacity: float, name: str) -> float:
+    """Check an opacity parameter and return the value to store.
+
+    Parameters
+    ----------
+    opacity: float
+        Opacity (alpha) value to check.
+    name: str
+        Name of the parameter, used in error messages.
+
+    Returns
+    -------
+    float
+        Opacity as a float in the range 0.0 to 1.0.
+
+    """
+    opacity = float(opacity)
+    # The comparison is written such that it also fails for "not a number"
+    if not (0.0 <= opacity <= 1.0):
+        raise ValueError(
+            f'Argument "{name}" must be in the range 0.0 to 1.0.'
+        )
+    return opacity
+
+
+def _check_style_shadow_offset(
+    shadow_offset: Sequence[float]
+) -> tuple[float, float]:
+    """Check a shadow offset parameter and return the value to store.
+
+    Parameters
+    ----------
+    shadow_offset: Sequence[float]
+        Offset of the shadow as an (X, Y) pair.
+
+    Returns
+    -------
+    tuple[float, float]
+        Offset of the shadow in the X and Y directions.
+
+    """
+    if len(shadow_offset) != 2:
+        raise ValueError(
+            'Argument "shadow_offset" must contain two values.'
+        )
+    offset_x, offset_y = float(shadow_offset[0]), float(shadow_offset[1])
+    if not (math.isfinite(offset_x) and math.isfinite(offset_y)):
+        raise ValueError(
+            'Argument "shadow_offset" must contain finite values.'
+        )
+    return offset_x, offset_y
+
+
+class TextStyle(Dataset):
+
+    """Dataset describing the recommended style for rendering a text object.
+
+    A text style allows an individual text object to be given its own color
+    and font, overriding the recommended display value of the graphic layer
+    to which the object belongs.
+
+    See :dcm:`C.10.5.1.3.12 <part03/sect_C.10.5.html#sect_C.10.5.1.3.12>`.
+
+    """
+
+    def __init__(
+        self,
+        color: CIELabColor,
+        css_font_name: str = 'sans-serif',
+        font_name: str | None = None,
+        horizontal_alignment: HorizontalAlignmentValues | str | None = None,
+        vertical_alignment: VerticalAlignmentValues | str | None = None,
+        bold: bool = False,
+        italic: bool = False,
+        underlined: bool = False,
+        shadow_style: ShadowStyleValues | str = ShadowStyleValues.OFF,
+        shadow_offset: Sequence[float] | None = None,
+        shadow_color: CIELabColor | None = None,
+        shadow_opacity: float | None = None,
+    ):
+        """
+
+        Parameters
+        ----------
+        color: highdicom.color.CIELabColor
+            Color in which it is recommended that the text is rendered.
+        css_font_name: str, optional
+            Generic font name as defined within CSS (Cascading Style Sheets),
+            for example ``'sans-serif'``, ``'serif'`` or ``'monospace'``.
+            This is the font to use if ``font_name`` is not provided or
+            cannot be rendered.
+        font_name: Union[str, None], optional
+            Name of the font as defined in ISO 32000 (the naming system used
+            by PDF).
+        horizontal_alignment: Union[highdicom.pr.HorizontalAlignmentValues, str, None], optional
+            Horizontal position of the text relative to the vertical edges of
+            the bounding box. Required if, and only if, the style is used
+            with a text object that has a bounding box. Overrides the text
+            justification of that text object.
+        vertical_alignment: Union[highdicom.pr.VerticalAlignmentValues, str, None], optional
+            Vertical position of the text relative to the horizontal edges of
+            the bounding box. Required if, and only if, the style is used
+            with a text object that has a bounding box.
+        bold: bool, optional
+            Whether the text should be rendered in bold.
+        italic: bool, optional
+            Whether the text should be rendered italicized.
+        underlined: bool, optional
+            Whether the text should be rendered underlined.
+        shadow_style: Union[highdicom.pr.ShadowStyleValues, str], optional
+            Style of the shadow of the text.
+        shadow_offset: Union[Sequence[float], None], optional
+            Offset of the shadow in the X and Y directions, in the units of
+            the text object. Required if, and only if, ``shadow_style`` is
+            not ``'OFF'``.
+        shadow_color: Union[highdicom.color.CIELabColor, None], optional
+            Color of the shadow. Required if, and only if, ``shadow_style``
+            is not ``'OFF'``.
+        shadow_opacity: Union[float, None], optional
+            Opacity of the shadow in the range 0.0 (transparent) to 1.0
+            (opaque). Required if, and only if, ``shadow_style`` is not
+            ``'OFF'``.
+
+        """  # noqa: E501
+        super().__init__()
+        self.TextColorCIELabValue = _check_style_color(color, 'color')
+
+        _check_long_string(css_font_name)
+        self.CSSFontName = css_font_name
+        if font_name is not None:
+            _check_long_string(font_name)
+            self.FontName = font_name
+            self.FontNameType = 'ISO_32000'
+
+        if horizontal_alignment is not None:
+            horizontal_alignment = HorizontalAlignmentValues(
+                horizontal_alignment
+            )
+            self.HorizontalAlignment = horizontal_alignment.value
+        if vertical_alignment is not None:
+            vertical_alignment = VerticalAlignmentValues(vertical_alignment)
+            self.VerticalAlignment = vertical_alignment.value
+
+        shadow_style = ShadowStyleValues(shadow_style)
+        self.ShadowStyle = shadow_style.value
+        if shadow_style == ShadowStyleValues.OFF:
+            if (
+                shadow_offset is not None or
+                shadow_color is not None or
+                shadow_opacity is not None
+            ):
+                raise ValueError(
+                    'Arguments "shadow_offset", "shadow_color" and '
+                    '"shadow_opacity" may only be provided if "shadow_style" '
+                    'is not "OFF".'
+                )
+        else:
+            if (
+                shadow_offset is None or
+                shadow_color is None or
+                shadow_opacity is None
+            ):
+                raise ValueError(
+                    'Arguments "shadow_offset", "shadow_color" and '
+                    '"shadow_opacity" are required if "shadow_style" is not '
+                    '"OFF".'
+                )
+            offset_x, offset_y = _check_style_shadow_offset(shadow_offset)
+            self.ShadowOffsetX = offset_x
+            self.ShadowOffsetY = offset_y
+            self.ShadowColorCIELabValue = _check_style_color(
+                shadow_color,
+                'shadow_color'
+            )
+            self.ShadowOpacity = _check_style_opacity(
+                shadow_opacity,
+                'shadow_opacity'
+            )
+
+        self.Underlined = 'Y' if underlined else 'N'
+        self.Bold = 'Y' if bold else 'N'
+        self.Italic = 'Y' if italic else 'N'
+
+    @property
+    def color(self) -> CIELabColor:
+        """highdicom.color.CIELabColor: recommended color of the text"""
+        return CIELabColor.from_dicom_value(self.TextColorCIELabValue)
+
+    @property
+    def css_font_name(self) -> str:
+        """str: generic font name as defined within CSS"""
+        return self.CSSFontName
+
+    @property
+    def font_name(self) -> str | None:
+        """Union[str, None]: font name as defined in ISO 32000, if any"""
+        return getattr(self, 'FontName', None)
+
+    @property
+    def horizontal_alignment(self) -> HorizontalAlignmentValues | None:
+        """Union[highdicom.pr.HorizontalAlignmentValues, None]:
+        horizontal position of the text within its bounding box, if any
+
+        """
+        if not hasattr(self, 'HorizontalAlignment'):
+            return None
+        return HorizontalAlignmentValues(self.HorizontalAlignment)
+
+    @property
+    def vertical_alignment(self) -> VerticalAlignmentValues | None:
+        """Union[highdicom.pr.VerticalAlignmentValues, None]:
+        vertical position of the text within its bounding box, if any
+
+        """
+        if not hasattr(self, 'VerticalAlignment'):
+            return None
+        return VerticalAlignmentValues(self.VerticalAlignment)
+
+    @property
+    def bold(self) -> bool:
+        """bool: whether the text should be rendered in bold"""
+        return self.Bold == 'Y'
+
+    @property
+    def italic(self) -> bool:
+        """bool: whether the text should be rendered italicized"""
+        return self.Italic == 'Y'
+
+    @property
+    def underlined(self) -> bool:
+        """bool: whether the text should be rendered underlined"""
+        return self.Underlined == 'Y'
+
+    @property
+    def shadow_style(self) -> ShadowStyleValues:
+        """highdicom.pr.ShadowStyleValues: style of the shadow"""
+        return ShadowStyleValues(self.ShadowStyle)
+
+
+class LineStyle(Dataset):
+
+    """Dataset describing the recommended style for rendering the line of a
+    graphic object.
+
+    A line style allows an individual graphic object to be given its own
+    color, overriding the recommended display value of the graphic layer to
+    which the object belongs.
+
+    See :dcm:`C.10.5.1.3.13 <part03/sect_C.10.5.html#sect_C.10.5.1.3.13>`.
+
+    """
+
+    def __init__(
+        self,
+        color: CIELabColor,
+        thickness: float = 1.0,
+        opacity: float = 1.0,
+        dashing_style: (
+            LineDashingStyleValues | str
+        ) = LineDashingStyleValues.SOLID,
+        line_pattern: int | None = None,
+        off_color: CIELabColor | None = None,
+        off_opacity: float | None = None,
+        shadow_style: ShadowStyleValues | str = ShadowStyleValues.OFF,
+        shadow_offset: Sequence[float] | None = None,
+        shadow_color: CIELabColor | None = None,
+        shadow_opacity: float | None = None,
+    ):
+        """
+
+        Parameters
+        ----------
+        color: highdicom.color.CIELabColor
+            Color in which it is recommended that the line is rendered (the
+            foreground, or "pattern on", color).
+        thickness: float, optional
+            Thickness of the line, in the units of the graphic object.
+        opacity: float, optional
+            Opacity of the line in the range 0.0 (transparent) to 1.0
+            (opaque).
+        dashing_style: Union[highdicom.pr.LineDashingStyleValues, str], optional
+            Dashing style of the line.
+        line_pattern: Union[int, None], optional
+            Pattern that defines a dashed line, as a 32 bit unsigned integer.
+            Where a bit of the pattern is set the foreground color is drawn,
+            otherwise the background color is drawn. For example, ``0x00FF``
+            gives dashes and gaps of equal size. Required if, and only if,
+            ``dashing_style`` is ``'DASHED'``.
+        off_color: Union[highdicom.color.CIELabColor, None], optional
+            Color of the parts of a dashed line that are off (the background,
+            or "pattern off", color).
+        off_opacity: Union[float, None], optional
+            Opacity of the parts of a dashed line that are off, in the range
+            0.0 (transparent) to 1.0 (opaque).
+        shadow_style: Union[highdicom.pr.ShadowStyleValues, str], optional
+            Style of the shadow of the line.
+        shadow_offset: Union[Sequence[float], None], optional
+            Offset of the shadow in the X and Y directions, in the units of
+            the graphic object. Required if ``shadow_style`` is not
+            ``'OFF'``.
+        shadow_color: Union[highdicom.color.CIELabColor, None], optional
+            Color of the shadow. Required if ``shadow_style`` is not
+            ``'OFF'``.
+        shadow_opacity: Union[float, None], optional
+            Opacity of the shadow in the range 0.0 (transparent) to 1.0
+            (opaque). Required if ``shadow_style`` is not ``'OFF'``.
+
+        Note
+        ----
+        The standard requires the offset, color and opacity of the shadow to
+        be present in a line style whatever the shadow style. If
+        ``shadow_style`` is ``'OFF'`` and they are not provided, they are
+        stored as a zero offset, black and fully transparent, respectively.
+
+        """  # noqa: E501
+        super().__init__()
+        self.PatternOnColorCIELabValue = _check_style_color(color, 'color')
+        if off_color is not None:
+            self.PatternOffColorCIELabValue = _check_style_color(
+                off_color,
+                'off_color'
+            )
+        self.PatternOnOpacity = _check_style_opacity(opacity, 'opacity')
+        if off_opacity is not None:
+            self.PatternOffOpacity = _check_style_opacity(
+                off_opacity,
+                'off_opacity'
+            )
+
+        thickness = float(thickness)
+        if not math.isfinite(thickness) or thickness <= 0.0:
+            raise ValueError(
+                'Argument "thickness" must be a positive, finite number.'
+            )
+        self.LineThickness = thickness
+
+        dashing_style = LineDashingStyleValues(dashing_style)
+        self.LineDashingStyle = dashing_style.value
+        if dashing_style == LineDashingStyleValues.DASHED:
+            if line_pattern is None:
+                raise ValueError(
+                    'Argument "line_pattern" is required if "dashing_style" '
+                    'is "DASHED".'
+                )
+            if (
+                isinstance(line_pattern, bool) or
+                not isinstance(line_pattern, (int, np.integer))
+            ):
+                raise TypeError('Argument "line_pattern" must be an integer.')
+            line_pattern = int(line_pattern)
+            if line_pattern < 0 or line_pattern > 0xFFFFFFFF:
+                raise ValueError(
+                    'Argument "line_pattern" must be a 32 bit unsigned '
+                    'integer.'
+                )
+            self.LinePattern = line_pattern
+        elif line_pattern is not None:
+            raise ValueError(
+                'Argument "line_pattern" may only be provided if '
+                '"dashing_style" is "DASHED".'
+            )
+
+        shadow_style = ShadowStyleValues(shadow_style)
+        self.ShadowStyle = shadow_style.value
+        if shadow_style == ShadowStyleValues.OFF:
+            if shadow_offset is None:
+                shadow_offset = (0.0, 0.0)
+            if shadow_color is None:
+                shadow_color = CIELabColor(0.0, 0.0, 0.0)
+            if shadow_opacity is None:
+                shadow_opacity = 0.0
+        elif (
+            shadow_offset is None or
+            shadow_color is None or
+            shadow_opacity is None
+        ):
+            raise ValueError(
+                'Arguments "shadow_offset", "shadow_color" and '
+                '"shadow_opacity" are required if "shadow_style" is not '
+                '"OFF".'
+            )
+        offset_x, offset_y = _check_style_shadow_offset(shadow_offset)
+        self.ShadowOffsetX = offset_x
+        self.ShadowOffsetY = offset_y
+        self.ShadowColorCIELabValue = _check_style_color(
+            shadow_color,
+            'shadow_color'
+        )
+        self.ShadowOpacity = _check_style_opacity(
+            shadow_opacity,
+            'shadow_opacity'
+        )
+
+    @property
+    def color(self) -> CIELabColor:
+        """highdicom.color.CIELabColor: recommended color of the line"""
+        return CIELabColor.from_dicom_value(self.PatternOnColorCIELabValue)
+
+    @property
+    def thickness(self) -> float:
+        """float: thickness of the line"""
+        return float(self.LineThickness)
+
+    @property
+    def opacity(self) -> float:
+        """float: opacity of the line"""
+        return float(self.PatternOnOpacity)
+
+    @property
+    def dashing_style(self) -> LineDashingStyleValues:
+        """highdicom.pr.LineDashingStyleValues: dashing style of the line"""
+        return LineDashingStyleValues(self.LineDashingStyle)
+
+    @property
+    def line_pattern(self) -> int | None:
+        """Union[int, None]: pattern of a dashed line, if any"""
+        return getattr(self, 'LinePattern', None)
+
+    @property
+    def shadow_style(self) -> ShadowStyleValues:
+        """highdicom.pr.ShadowStyleValues: style of the shadow"""
+        return ShadowStyleValues(self.ShadowStyle)
+
+
+class FillStyle(Dataset):
+
+    """Dataset describing the recommended style for rendering the interior of
+    a filled graphic object.
+
+    See :dcm:`C.10.5.1.3.14 <part03/sect_C.10.5.html#sect_C.10.5.1.3.14>`.
+
+    """
+
+    def __init__(
+        self,
+        color: CIELabColor,
+        opacity: float = 1.0,
+        off_color: CIELabColor | None = None,
+        off_opacity: float = 0.0,
+        fill_mode: FillModeValues | str = FillModeValues.SOLID,
+        fill_pattern: bytes | None = None,
+    ):
+        """
+
+        Parameters
+        ----------
+        color: highdicom.color.CIELabColor
+            Color with which it is recommended that the object is filled
+            (the foreground, or "pattern on", color).
+        opacity: float, optional
+            Opacity of the fill in the range 0.0 (transparent) to 1.0
+            (opaque).
+        off_color: Union[highdicom.color.CIELabColor, None], optional
+            Color of the parts of a fill pattern that are off (the
+            background, or "pattern off", color).
+        off_opacity: float, optional
+            Opacity of the parts of a fill pattern that are off, in the range
+            0.0 (transparent) to 1.0 (opaque).
+        fill_mode: Union[highdicom.pr.FillModeValues, str], optional
+            Texture with which the object is filled.
+        fill_pattern: Union[bytes, None], optional
+            Binary fill pattern of exactly 128 bytes, defining a 32 x 32
+            matrix with one bit per display pixel that is replicated in tiles
+            inside the object. A set bit corresponds to the foreground and
+            the most significant bit of a byte to the leftmost pixel.
+            Required if, and only if, ``fill_mode`` is ``'STIPPELED'``.
+
+        """
+        super().__init__()
+        self.PatternOnColorCIELabValue = _check_style_color(color, 'color')
+        if off_color is not None:
+            self.PatternOffColorCIELabValue = _check_style_color(
+                off_color,
+                'off_color'
+            )
+        self.PatternOnOpacity = _check_style_opacity(opacity, 'opacity')
+        self.PatternOffOpacity = _check_style_opacity(
+            off_opacity,
+            'off_opacity'
+        )
+
+        fill_mode = FillModeValues(fill_mode)
+        self.FillMode = fill_mode.value
+        if fill_mode == FillModeValues.STIPPELED:
+            if fill_pattern is None:
+                raise ValueError(
+                    'Argument "fill_pattern" is required if "fill_mode" is '
+                    '"STIPPELED".'
+                )
+            if not isinstance(fill_pattern, (bytes, bytearray)):
+                raise TypeError('Argument "fill_pattern" must be bytes.')
+            if len(fill_pattern) != 128:
+                raise ValueError(
+                    'Argument "fill_pattern" must contain exactly 128 bytes.'
+                )
+            self.FillPattern = bytes(fill_pattern)
+        elif fill_pattern is not None:
+            raise ValueError(
+                'Argument "fill_pattern" may only be provided if "fill_mode" '
+                'is "STIPPELED".'
+            )
+
+    @property
+    def color(self) -> CIELabColor:
+        """highdicom.color.CIELabColor: recommended color of the fill"""
+        return CIELabColor.from_dicom_value(self.PatternOnColorCIELabValue)
+
+    @property
+    def opacity(self) -> float:
+        """float: opacity of the fill"""
+        return float(self.PatternOnOpacity)
+
+    @property
+    def fill_mode(self) -> FillModeValues:
+        """highdicom.pr.FillModeValues: texture of the fill"""
+        return FillModeValues(self.FillMode)
+
+    @property
+    def fill_pattern(self) -> bytes | None:
+        """Union[bytes, None]: binary fill pattern, if any"""
+        return getattr(self, 'FillPattern', None)
+
+
 class GraphicObject(Dataset):
 
     """Dataset describing a graphic annotation object."""
@@ -176,6 +729,8 @@ class GraphicObject(Dataset):
         tracking_id: str | None = None,
         tracking_uid: str | None = None,
         graphic_group: GraphicGroup | None = None,
+        line_style: LineStyle | None = None,
+        fill_style: FillStyle | None = None,
     ):
         """
 
@@ -205,6 +760,14 @@ class GraphicObject(Dataset):
             Unique identifier for tracking this finding or feature.
         graphic_group: Union[highdicom.pr.GraphicGroup, None]
             Graphic group to which this annotation belongs.
+        line_style: Union[highdicom.pr.LineStyle, None], optional
+            Recommended style for rendering the line of this graphic object,
+            including its color. Overrides the display color of the graphic
+            layer to which the object belongs.
+        fill_style: Union[highdicom.pr.FillStyle, None], optional
+            Recommended style for rendering the interior of this graphic
+            object, including its color. May only be provided if
+            ``is_filled`` is ``True``.
 
         """
         super().__init__()
@@ -296,6 +859,27 @@ class GraphicObject(Dataset):
                 )
             self.GraphicGroupID = graphic_group.graphic_group_id
 
+        if line_style is not None:
+            if not isinstance(line_style, LineStyle):
+                raise TypeError(
+                    'Argument "line_style" should be of type '
+                    'highdicom.pr.LineStyle.'
+                )
+            self.LineStyleSequence = [line_style]
+
+        if fill_style is not None:
+            if not isinstance(fill_style, FillStyle):
+                raise TypeError(
+                    'Argument "fill_style" should be of type '
+                    'highdicom.pr.FillStyle.'
+                )
+            if not is_filled:
+                raise ValueError(
+                    'Argument "fill_style" may only be provided if '
+                    '"is_filled" is True.'
+                )
+            self.FillStyleSequence = [fill_style]
+
     @property
     def graphic_data(self) -> np.ndarray:
         """numpy.ndarray: n x 2 array of 2D coordinates"""
@@ -328,6 +912,30 @@ class GraphicObject(Dataset):
         """Union[int, None]: The ID of the graphic group, if any."""
         return getattr(self, 'GraphicGroupID', None)
 
+    @property
+    def line_style(self) -> Dataset | None:
+        """Union[pydicom.Dataset, None]: The style of the line, if any.
+
+        This is a :class:`highdicom.pr.LineStyle` if the object was created
+        with one.
+
+        """
+        if not hasattr(self, 'LineStyleSequence'):
+            return None
+        return self.LineStyleSequence[0]
+
+    @property
+    def fill_style(self) -> Dataset | None:
+        """Union[pydicom.Dataset, None]: The style of the fill, if any.
+
+        This is a :class:`highdicom.pr.FillStyle` if the object was created
+        with one.
+
+        """
+        if not hasattr(self, 'FillStyleSequence'):
+            return None
+        return self.FillStyleSequence[0]
+
 
 class TextObject(Dataset):
 
@@ -346,6 +954,7 @@ class TextObject(Dataset):
         tracking_id: str | None = None,
         tracking_uid: str | None = None,
         graphic_group: GraphicGroup | None = None,
+        text_style: TextStyle | None = None,
     ):
         """
 
@@ -376,6 +985,12 @@ class TextObject(Dataset):
             Unique identifier for tracking this finding or feature.
         graphic_group: Union[highdicom.pr.GraphicGroup, None], optional
             Graphic group to which this annotation belongs.
+        text_style: Union[highdicom.pr.TextStyle, None], optional
+            Recommended style for rendering this text object, including its
+            color and font. Overrides the display color of the graphic layer
+            to which the object belongs. The style must specify a horizontal
+            and a vertical alignment if, and only if, ``bounding_box`` is
+            provided.
 
         Note
         ----
@@ -457,6 +1072,28 @@ class TextObject(Dataset):
                 )
             self.GraphicGroupID = graphic_group.graphic_group_id
 
+        if text_style is not None:
+            if not isinstance(text_style, TextStyle):
+                raise TypeError(
+                    'Argument "text_style" should be of type '
+                    'highdicom.pr.TextStyle.'
+                )
+            has_alignment = (
+                text_style.horizontal_alignment is not None,
+                text_style.vertical_alignment is not None,
+            )
+            if bounding_box is not None and not all(has_alignment):
+                raise ValueError(
+                    'Argument "text_style" must specify a horizontal and a '
+                    'vertical alignment if a bounding box is provided.'
+                )
+            if bounding_box is None and any(has_alignment):
+                raise ValueError(
+                    'Argument "text_style" must not specify a horizontal or '
+                    'vertical alignment if no bounding box is provided.'
+                )
+            self.TextStyleSequence = [text_style]
+
     @property
     def text_value(self) -> str:
         """str: unformatted text value"""
@@ -507,6 +1144,18 @@ class TextObject(Dataset):
     def graphic_group_id(self) -> int | None:
         """Union[int, None]: The ID of the graphic group, if any."""
         return getattr(self, 'GraphicGroupID', None)
+
+    @property
+    def text_style(self) -> Dataset | None:
+        """Union[pydicom.Dataset, None]: The style of the text, if any.
+
+        This is a :class:`highdicom.pr.TextStyle` if the object was created
+        with one.
+
+        """
+        if not hasattr(self, 'TextStyleSequence'):
+            return None
+        return self.TextStyleSequence[0]
 
 
 class GraphicAnnotation(Dataset):

@@ -9,19 +9,27 @@ from highdicom.pr.sop import (
 from highdicom.pr.enum import (
     AnnotationUnitsValues,
     BlendingModeValues,
+    FillModeValues,
     GraphicTypeValues,
+    HorizontalAlignmentValues,
+    LineDashingStyleValues,
+    ShadowStyleValues,
     TextJustificationValues,
+    VerticalAlignmentValues,
 )
 from highdicom.pr.content import (
     AdvancedBlending,
     BlendingDisplay,
     BlendingDisplayInput,
+    FillStyle,
     GraphicAnnotation,
     GraphicGroup,
     GraphicLayer,
     GraphicObject,
+    LineStyle,
     SoftcopyVOILUTTransformation,
-    TextObject
+    TextObject,
+    TextStyle,
 )
 
 
@@ -41,14 +49,22 @@ __all__ = [
     'BlendingDisplayInput',
     'BlendingModeValues',
     'ColorSoftcopyPresentationState',
+    'FillModeValues',
+    'FillStyle',
     'GraphicAnnotation',
     'GraphicGroup',
     'GraphicLayer',
     'GraphicObject',
     'GraphicTypeValues',
     'GrayscaleSoftcopyPresentationState',
+    'HorizontalAlignmentValues',
+    'LineDashingStyleValues',
+    'LineStyle',
     'PseudoColorSoftcopyPresentationState',
+    'ShadowStyleValues',
     'SoftcopyVOILUTTransformation',
     'TextJustificationValues',
     'TextObject',
+    'TextStyle',
+    'VerticalAlignmentValues',
 ]

@@ -137,3 +137,92 @@ class BlendingModeValues(Enum):
     Relative Opacity * first value + (1 - Relative Opacity) * second value
 
     """
+
+
+class HorizontalAlignmentValues(Enum):
+
+    """Enumerated values for attribute Horizontal Alignment.
+
+    Horizontal position of the text relative to the vertical edges of the
+    bounding box of a text object.
+
+    See :dcm:`C.10.5.1.3.12 <part03/sect_C.10.5.html#sect_C.10.5.1.3.12>`.
+
+    """
+
+    LEFT = 'LEFT'
+    CENTER = 'CENTER'
+    RIGHT = 'RIGHT'
+
+
+class VerticalAlignmentValues(Enum):
+
+    """Enumerated values for attribute Vertical Alignment.
+
+    Vertical position of the text relative to the horizontal edges of the
+    bounding box of a text object.
+
+    See :dcm:`C.10.5.1.3.12 <part03/sect_C.10.5.html#sect_C.10.5.1.3.12>`.
+
+    """
+
+    TOP = 'TOP'
+    CENTER = 'CENTER'
+    BOTTOM = 'BOTTOM'
+
+
+class ShadowStyleValues(Enum):
+
+    """Enumerated values for attribute Shadow Style.
+
+    See :dcm:`C.10.5.1.3.13.2 <part03/sect_C.10.5.html#sect_C.10.5.1.3.13.2>`.
+
+    """
+
+    NORMAL = 'NORMAL'
+    """The shadow is drawn on one side of the contour of the object."""
+
+    OUTLINED = 'OUTLINED'
+    """The shadow is drawn around the contour of the object."""
+
+    OFF = 'OFF'
+    """No shadow is drawn."""
+
+
+class LineDashingStyleValues(Enum):
+
+    """Enumerated values for attribute Line Dashing Style.
+
+    See :dcm:`C.10.5.1.3.13.1 <part03/sect_C.10.5.html#sect_C.10.5.1.3.13.1>`.
+
+    """
+
+    SOLID = 'SOLID'
+    """The line is drawn entirely with the foreground ("pattern on") color."""
+
+    DASHED = 'DASHED'
+    """The line is drawn according to a line pattern.
+
+    One part of the line is drawn with the foreground ("pattern on") color
+    and the other part with the background ("pattern off") color.
+
+    """
+
+
+class FillModeValues(Enum):
+
+    """Enumerated values for attribute Fill Mode.
+
+    See :dcm:`C.10.5.1.3.14.1 <part03/sect_C.10.5.html#sect_C.10.5.1.3.14.1>`.
+
+    """
+
+    SOLID = 'SOLID'
+    """The object is filled with the foreground ("pattern on") color."""
+
+    STIPPELED = 'STIPPELED'
+    """The object is filled according to a fill pattern.
+
+    Note that this is the spelling used by the DICOM standard.
+
+    """
