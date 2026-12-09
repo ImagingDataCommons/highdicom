@@ -1436,9 +1436,7 @@ class Segmentation(_Image):
     @property
     def number_of_segments(self) -> int:
         """int: The number of non-background segments in this SEG image."""
-        if hasattr(self, 'PixelPaddingValue'):
-            return len(self.segment_numbers) - 1
-        return len(self.SegmentSequence)
+        return len(self.segment_numbers)
 
     @property
     def segment_numbers(self) -> list[int]:

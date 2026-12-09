@@ -5246,6 +5246,7 @@ class TestSegmentationParsing:
         assert self._sm_control_seg.segmentation_fractional_type is None
         assert self._sm_control_seg.number_of_segments == 20
         assert self._sm_control_seg.segment_numbers == list(range(1, 21))
+        assert self._sm_control_labelmap_seg.number_of_segments == 20
 
         assert len(self._sm_control_seg.segmented_property_categories) == 1
         seg_category = self._sm_control_seg.segmented_property_categories[0]
