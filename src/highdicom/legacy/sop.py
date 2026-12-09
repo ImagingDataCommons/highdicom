@@ -47,6 +47,11 @@ from highdicom.enum import PhotometricInterpretationValues
 from highdicom.frame import encode_frame, get_lossy_compression_attributes
 from highdicom.image import Image, _Image
 from highdicom.legacy.config import HarmonizationConfig
+from highdicom.legacy._vendors import (
+    VENDOR_CONFIGS,
+    VendorConfig,
+    combine_vendor_configs,
+)
 from highdicom.spatial import get_series_volume_positions
 from highdicom.sr import CodedConcept
 from highdicom.uid import UID as hd_UID
@@ -60,6 +65,59 @@ from highdicom._standard_utils import (
 
 
 logger = logging.getLogger(__name__)
+
+
+# Mappings of values of legacy multi-valued code string attributes that are
+# defined by the standard. Vendor-specific values are defined in the
+# highdicom.legacy.vendors sub-package. Only positive inference is performed:
+# the absence of a value does not imply that the corresponding feature was not
+# used. Values that require further context are handled in the relevant custom
+# logic instead: partial Fourier values (PFF, PFP) of Scan Options (0018,0022)
+# are combined into a single direction, and oversampling phase (OSP) of
+# Sequence Variant (0018,0021) depends on the MR Acquisition Type
+_STANDARD_CONFIG = VendorConfig(
+    name="DICOM standard",
+    scan_options_mr_modifier_map={
+        "SP": ("SpatialPresaturation", "SLAB"),
+    },
+    scan_options_mr_pulse_sequence_map={
+        "FS": ("SpectrallySelectedSuppression", "FAT"),
+    },
+    sequence_variant_mr_pulse_sequence_map={
+        "TRSS": ("SteadyStatePulseSequence", "TIME_REVERSED"),
+    },
+)
+
+# Standard and vendor-specific mappings combined. These are applied to all
+# legacy datasets regardless of manufacturer
+_VALUE_MAP_CONFIG = combine_vendor_configs(
+    [_STANDARD_CONFIG, *VENDOR_CONFIGS]
+)
+
+
+def _get_code_string_values(dataset: Dataset, keyword: str) -> set[str]:
+    """Get the set of values of a (possibly multi-valued) CS attribute.
+
+    Parameters
+    ----------
+    dataset: pydicom.Dataset
+        Dataset containing the attribute.
+    keyword: str
+        Keyword of the attribute.
+
+    Returns
+    -------
+    set[str]:
+        Set of (stripped, upper case) values of the attribute. Empty if the
+        attribute is absent or empty.
+
+    """
+    value = dataset.get(keyword)
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        value = [value]
+    return {str(v).strip().upper() for v in value if v}
 
 
 LEGACY_ENHANCED_SOP_CLASS_UID_MAP = {
@@ -710,6 +768,28 @@ class _LegacyConversionRunner:
         ):
             self._add_module("contrast-bolus")
 
+        if include_enhanced_groups and (
+            self._destination.SOPClassUID ==
+            LegacyConvertedEnhancedMRImageStorage
+        ):
+            # The MR Pulse Sequence Module is not part of the Legacy
+            # Converted Enhanced MR Image IOD, but is part of the Enhanced
+            # MR Image IOD, so is included along with the other "enhanced"
+            # attributes
+            self._add_module(
+                "mr-pulse-sequence",
+                attribute_configs=[
+                    _AttributeConfig(
+                        "PulseSequenceName",
+                        src_kws=["PulseSequenceName", "SequenceName"],
+                    ),
+                    _AttributeConfig("MRAcquisitionType"),
+                ],
+                custom_logic_callback=(
+                    self._mr_pulse_sequence_custom_logic
+                ),
+            )
+
         self._destination.SharedFunctionalGroupsSequence = [Dataset()]
         self._destination.PerFrameFunctionalGroupsSequence = [
             Dataset() for _ in range(len(self._legacy_datasets))
@@ -1015,8 +1095,10 @@ class _LegacyConversionRunner:
                         _AttributeConfig("PercentSampling"),
                         _AttributeConfig("PercentPhaseFieldOfView"),
                         _AttributeConfig("InPlanePhaseEncodingDirection"),
+                        _AttributeConfig("AcquisitionMatrix", defer_copy=True),
                     ],
                     required=False,
+                    custom_logic_callback=self._mr_fov_geometry_custom_logic,
                 )
                 self._add_functional_group(
                     "MRAveragesSequence",
@@ -1037,13 +1119,27 @@ class _LegacyConversionRunner:
                         _AttributeConfig("RepetitionTime"),
                         _AttributeConfig("EchoTrainLength"),
                         _AttributeConfig("FlipAngle"),
+                        _AttributeConfig("GradientOutput", src_kws=["dBdt"]),
+                        _AttributeConfig("SAR", defer_copy=True),
                     ],
+                    custom_logic_callback=self._mr_timing_custom_logic,
                     required=False,
                 )
                 self._add_functional_group(
                     "MRImagingModifierSequence",
                     [],
-                    optional_attributes=[_AttributeConfig("PixelBandwidth")],
+                    optional_attributes=[
+                        _AttributeConfig("PixelBandwidth"),
+                        # It is an approximation to assume that the
+                        # transmitter frequency is the imaging frequency
+                        _AttributeConfig(
+                            "TransmitterFrequency",
+                            src_kws=[
+                                "TransmitterFrequency",
+                                "ImagingFrequency",
+                            ],
+                        ),
+                    ],
                     required=False,
                 )
                 self._add_functional_group(
@@ -1051,6 +1147,34 @@ class _LegacyConversionRunner:
                     [],
                     optional_attributes=[_AttributeConfig("ReceiveCoilName")],
                     required=False,
+                )
+                self._add_functional_group(
+                    "MREchoSequence",
+                    [],
+                    optional_attributes=[
+                        _AttributeConfig(
+                            "EffectiveEchoTime",
+                            src_kws=["EffectiveEchoTime", "EchoTime"],
+                        ),
+                    ],
+                    required=False,
+                )
+                self._add_functional_group(
+                    "MRModifierSequence",
+                    [],
+                    optional_attributes=[
+                        _AttributeConfig(
+                            "InversionTimes",
+                            src_kws=["InversionTimes", "InversionTime"],
+                        ),
+                        # Values are interpreted in the callback, but the
+                        # original attributes are retained in the unassigned
+                        # sequences, since not all values can be converted
+                        _AttributeConfig("ScanOptions", defer_copy=True),
+                        _AttributeConfig("ScanningSequence", defer_copy=True),
+                    ],
+                    required=False,
+                    custom_logic_callback=self._mr_modifier_custom_logic,
                 )
 
             if (
@@ -1520,6 +1644,9 @@ class _LegacyConversionRunner:
                 for src_kw in src_kws:
                     if src_kw in self._keyword_shared_dict:
                         if self._keyword_shared_dict[src_kw]:
+                            if ref_dataset[src_kw].is_empty:
+                                # Treat empty values as absent
+                                continue
                             yield (
                                 dest_kw,
                                 info["type"],
@@ -1644,6 +1771,7 @@ class _LegacyConversionRunner:
         attribute_configs: list[_AttributeConfig],
         harmonization_configs: list[HarmonizationConfig] | None = None,
         custom_logic_callback: Callable[[Dataset, Dataset], None] | None = None,
+        omit_if_empty: bool = False,
     ) -> None:
         """
         Parameters
@@ -1662,6 +1790,10 @@ class _LegacyConversionRunner:
             Callback implementing custom logic to call after the other parameters
             have been copied. Takes the source and destination datasets as input
             parameters and has no return value.
+        omit_if_empty: bool
+            If True, the sequence is not added to the destination if no
+            attributes end up in the item (e.g. because the custom logic
+            rejected all values).
 
         """  # noqa: E501
         item = Dataset()
@@ -1671,7 +1803,8 @@ class _LegacyConversionRunner:
                 continue
 
             for src_kw in a_cfg.get_source_keywords():
-                if src_kw in source:
+                # Treat empty values as absent
+                if src_kw in source and not source[src_kw].is_empty:
                     setattr(
                         item,
                         a_cfg.dest_kw,
@@ -1708,6 +1841,9 @@ class _LegacyConversionRunner:
 
         if custom_logic_callback is not None:
             custom_logic_callback(source, item)
+
+        if omit_if_empty and len(item) == 0:
+            return
 
         setattr(destination, sequence_name, [item])
 
@@ -1839,6 +1975,7 @@ class _LegacyConversionRunner:
                     attribute_configs=attribute_configs,
                     custom_logic_callback=custom_logic_callback,
                     harmonization_configs=harmonization_configs,
+                    omit_if_empty=not required,
                 )
         elif any_attr_has_source or required:
             # Use the shared functional groups
@@ -1849,6 +1986,7 @@ class _LegacyConversionRunner:
                 attribute_configs=attribute_configs,
                 custom_logic_callback=custom_logic_callback,
                 harmonization_configs=harmonization_configs,
+                omit_if_empty=not required,
             )
 
         # Else nothing to copy
@@ -2215,6 +2353,235 @@ class _LegacyConversionRunner:
             destination.ExposureInmAs = source.ExposureInuAs / 1000.0
             self._mark_keyword_used("ExposureInuAs")
 
+    def _mr_fov_geometry_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the MRFOVGeometrySequence.
+
+        This is needed to handle decomposing the acquisition matrix into
+        individual attributes.
+
+        The legacy Acquisition Matrix (0018,1310) has four values:
+        frequency rows, frequency columns, phase rows, phase columns. For a
+        Cartesian acquisition exactly one of each pair is non-zero. The
+        non-zero frequency value becomes MR Acquisition Frequency Encoding
+        Steps (0018,9058) and the non-zero phase value becomes MR Acquisition
+        Phase Encoding Steps in Plane (0018,9231).
+
+        Number of Phase Encoding Steps (0018,0089) is deliberately not used:
+        in practice its meaning is vendor-dependent (it may exceed the phase
+        dimension of the acquisition matrix, or be reduced by parallel
+        imaging), whereas the phase dimension of the acquisition matrix is
+        consistently the size of the acquired data. Similarly, Percent
+        Sampling (0018,0093) is not cross-checked, since vendors define it
+        inconsistently.
+
+        MR Acquisition Phase Encoding Steps out of Plane (0018,9232) is not
+        set, since there is no standard legacy attribute from which it can be
+        reliably determined.
+
+        Parameters
+        ----------
+        source: pydicom.Dataset
+            Dataset to copy from.
+        destination: pydicom.Dataset
+            Dataset to copy to.
+
+        """
+        if "AcquisitionMatrix" not in source:
+            return
+
+        matrix = source.AcquisitionMatrix
+        if matrix is None or len(matrix) != 4:
+            logger.warning(
+                "Ignoring AcquisitionMatrix with unexpected number of "
+                "values."
+            )
+            return
+
+        freq_rows, freq_cols, phase_rows, phase_cols = (
+            int(v) for v in matrix
+        )
+
+        # Exactly one value in each pair should be non-zero. Anything else
+        # (all zeros, as for non-Cartesian trajectories, or both non-zero)
+        # cannot be interpreted unambiguously
+        if (freq_rows != 0) == (freq_cols != 0):
+            logger.warning(
+                "Cannot determine frequency encoding steps from "
+                f"AcquisitionMatrix {list(matrix)}."
+            )
+            return
+        if (phase_rows != 0) == (phase_cols != 0):
+            logger.warning(
+                "Cannot determine phase encoding steps from "
+                f"AcquisitionMatrix {list(matrix)}."
+            )
+            return
+
+        # Check consistency with the in-plane phase encoding direction. If the
+        # phase direction is ROW, the phase value is in the "phase rows" slot
+        phase_dir = source.get("InPlanePhaseEncodingDirection")
+        phase_from_rows = phase_rows != 0
+        if phase_dir is not None and (
+            (phase_dir == "ROW") != phase_from_rows
+        ):
+            logger.warning(
+                f"AcquisitionMatrix {list(matrix)} is inconsistent with "
+                f"InPlanePhaseEncodingDirection '{phase_dir}'."
+            )
+            return
+
+        destination.MRAcquisitionFrequencyEncodingSteps = (
+            freq_rows or freq_cols
+        )
+        destination.MRAcquisitionPhaseEncodingStepsInPlane = (
+            phase_rows or phase_cols
+        )
+        self._mark_keyword_used("AcquisitionMatrix")
+
+    def _mr_modifier_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the MRModifierSequence.
+
+        This interprets the values of the legacy Scan Options (0018,0022) and
+        Scanning Sequence (0018,0020) attributes. Only values that map
+        unambiguously to a value of a standard attribute are used, and only
+        positive inference is performed (the absence of a value does not
+        result in a value of NO or NONE).
+
+        The legacy attributes are not marked as used, and therefore remain in
+        the unassigned converted attributes sequences, because many of their
+        values cannot be converted.
+
+        Parameters
+        ----------
+        source: pydicom.Dataset
+            Dataset to copy from.
+        destination: pydicom.Dataset
+            Dataset to copy to.
+
+        """
+        scan_options = _get_code_string_values(source, "ScanOptions")
+
+        partial_fourier_directions = []
+        if "PFP" in scan_options:
+            partial_fourier_directions.append("PHASE")
+        if "PFF" in scan_options:
+            partial_fourier_directions.append("FREQUENCY")
+        if len(partial_fourier_directions) > 0:
+            destination.PartialFourier = "YES"
+            destination.PartialFourierDirection = (
+                partial_fourier_directions[0]
+                if len(partial_fourier_directions) == 1
+                else "COMBINATION"
+            )
+
+        value_map = _VALUE_MAP_CONFIG.scan_options_mr_modifier_map
+        for value in sorted(scan_options):
+            if value in value_map:
+                dest_kw, dest_value = value_map[value]
+                setattr(destination, dest_kw, dest_value)
+
+        scanning_sequence = _get_code_string_values(
+            source,
+            "ScanningSequence",
+        )
+        if "IR" in scanning_sequence:
+            destination.InversionRecovery = "YES"
+
+    def _mr_timing_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the MRTimingAndRelatedParametersSequence.
+
+        """
+        # Gradient output being set in the destination implies that it was
+        # copied from the dBdt legacy attribute, meaning that
+        # GradientOutputType can be set accordingly
+        if "GradientOutput" in destination:
+            destination.GradientOutputType = "DB_DT"
+
+        if "SAR" in source and not source["SAR"].is_empty:
+            # Specific Absorption Rate is placed in a sub-sequence
+            # Definition is IEC_WHOLE_BODY since that is stated in the
+            # definition of the legacy SAR attribute
+            sar_item = Dataset()
+            sar_item.SpecificAbsorptionRateDefinition = "IEC_WHOLE_BODY"
+            sar_item.SpecificAbsorptionRateValue = source.SAR
+            destination.SpecificAbsorptionRateSequence = [sar_item]
+            self._mark_keyword_used("SAR")
+
+    def _mr_pulse_sequence_custom_logic(self) -> None:
+        """Custom logic for the MR Pulse Sequence Module.
+
+        This interprets the values of the legacy Scan Options (0018,0022),
+        Sequence Variant (0018,0021) and Scanning Sequence (0018,0020)
+        attributes. Only values that map unambiguously to a value of a standard
+        attribute are used, and only positive inference is performed (the
+        absence of a value does not result in a value of NO or NONE).
+
+        Since this module applies to the entire image, values are only used if
+        they are shared between all legacy datasets.
+
+        The legacy attributes are not marked as used, and therefore remain in
+        the unassigned converted attributes sequences, because many of their
+        values cannot be converted.
+
+        """
+        ref_dataset = self._legacy_datasets[0]
+
+        def get_shared_values(kw: str) -> set[str]:
+            if not self._keyword_shared_dict.get(kw, False):
+                return set()
+            return _get_code_string_values(ref_dataset, kw)
+
+        scan_options = get_shared_values("ScanOptions")
+        value_map = _VALUE_MAP_CONFIG.scan_options_mr_pulse_sequence_map
+        for value in sorted(scan_options):
+            if value in value_map:
+                dest_kw, dest_value = value_map[value]
+                setattr(self._destination, dest_kw, dest_value)
+
+        sequence_variant = get_shared_values("SequenceVariant")
+        value_map = _VALUE_MAP_CONFIG.sequence_variant_mr_pulse_sequence_map
+        for value in sorted(sequence_variant):
+            if value in value_map:
+                dest_kw, dest_value = value_map[value]
+                setattr(self._destination, dest_kw, dest_value)
+
+        # For a 2D acquisition, the only possible oversampling direction is
+        # the (in-plane) phase direction. For 3D acquisitions it is ambiguous
+        # whether oversampling was in-plane, out-of-plane, or both
+        if (
+            "OSP" in sequence_variant and
+            get_shared_values("MRAcquisitionType") == {"2D"}
+        ):
+            self._destination.OversamplingPhase = "2D"
+
+        # Echo category of the pulse sequence. Other values of Scanning
+        # Sequence (IR, EP, RM) do not determine the echo category by
+        # themselves
+        scanning_sequence = get_shared_values("ScanningSequence")
+        is_spin_echo = "SE" in scanning_sequence
+        is_gradient_echo = "GR" in scanning_sequence
+        if is_spin_echo and is_gradient_echo:
+            self._destination.EchoPulseSequence = "BOTH"
+        elif is_spin_echo:
+            self._destination.EchoPulseSequence = "SPIN"
+        elif is_gradient_echo:
+            self._destination.EchoPulseSequence = "GRADIENT"
+
+        if "EP" in scanning_sequence:
+            self._destination.EchoPlanarPulseSequence = "YES"
+
     def _add_series_description(self) -> None:
         """Add a default series description."""
         suffix = " (enhanced conversion)"
@@ -2283,6 +2650,9 @@ class _LegacyConversionRunner:
         if keyword in self._keyword_shared_dict:
             if self._keyword_shared_dict[keyword]:
                 # References are shared
+                if self._legacy_datasets[0][keyword].is_empty:
+                    # Treat empty values as absent
+                    return
                 setattr(
                     self._destination.SharedFunctionalGroupsSequence[0],
                     keyword,
@@ -2294,7 +2664,8 @@ class _LegacyConversionRunner:
                     self._legacy_datasets,
                     self._destination.PerFrameFunctionalGroupsSequence,
                 ):
-                    if keyword in src:
+                    # Treat empty values as absent
+                    if keyword in src and not src[keyword].is_empty:
                         setattr(
                             pffg,
                             keyword,

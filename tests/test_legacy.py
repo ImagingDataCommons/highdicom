@@ -35,6 +35,11 @@ from highdicom.legacy import (
     lceread,
 )
 from highdicom import UID
+from highdicom.legacy._vendors import (
+    VENDOR_CONFIGS,
+    VendorConfig,
+    combine_vendor_configs,
+)
 
 import pytest
 
@@ -2324,3 +2329,836 @@ def test_read_function(modality: Modality, lazy: bool) -> None:
             reread.get_pixels_by_legacy_source_instance(
                 ['1.2.3.4']
             )
+
+
+def _convert_mr_with_attributes(
+    include_enhanced_groups: bool = True,
+    **attributes: Any,
+) -> Dataset:
+    """Convert a small MR series after setting attributes on every frame."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        for keyword, value in attributes.items():
+            setattr(ds, keyword, value)
+
+    return LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        include_enhanced_groups=include_enhanced_groups,
+    )
+
+
+def _get_fov_geometry_item(converted: Dataset) -> Dataset | None:
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    if 'MRFOVGeometrySequence' not in sfgs:
+        return None
+    return sfgs.MRFOVGeometrySequence[0]
+
+
+@pytest.mark.parametrize(
+    'matrix,phase_direction,expected_freq,expected_phase',
+    [
+        # Frequency along rows, phase along columns
+        ([256, 0, 0, 192], 'COL', 256, 192),
+        # Frequency along columns, phase along rows
+        ([0, 256, 192, 0], 'ROW', 256, 192),
+        # No phase direction available to cross-check
+        ([256, 0, 0, 192], None, 256, 192),
+        ([0, 128, 96, 0], None, 128, 96),
+    ],
+)
+def test_acquisition_matrix_encoding_steps(
+    matrix: list[int],
+    phase_direction: str | None,
+    expected_freq: int,
+    expected_phase: int,
+):
+    attributes: dict[str, Any] = {'AcquisitionMatrix': matrix}
+    if phase_direction is not None:
+        attributes['InPlanePhaseEncodingDirection'] = phase_direction
+    converted = _convert_mr_with_attributes(**attributes)
+
+    item = _get_fov_geometry_item(converted)
+    assert item is not None
+    assert item.MRAcquisitionFrequencyEncodingSteps == expected_freq
+    assert item.MRAcquisitionPhaseEncodingStepsInPlane == expected_phase
+    # Not determinable from the acquisition matrix
+    assert 'MRAcquisitionPhaseEncodingStepsOutOfPlane' not in item
+
+    # The matrix is consumed and should not be duplicated as an unassigned
+    # attribute
+    assert 'AcquisitionMatrix' not in converted
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    unassigned = sfgs.get('UnassignedSharedConvertedAttributesSequence')
+    if unassigned is not None:
+        assert 'AcquisitionMatrix' not in unassigned[0]
+
+
+@pytest.mark.parametrize(
+    'matrix,phase_direction',
+    [
+        # Non-Cartesian / unspecified
+        ([0, 0, 0, 0], None),
+        # Both frequency values non-zero
+        ([256, 256, 0, 192], None),
+        # Both phase values non-zero
+        ([256, 0, 192, 192], None),
+        # No phase values
+        ([256, 0, 0, 0], None),
+        # Phase direction contradicts the populated slot
+        ([256, 0, 0, 192], 'ROW'),
+        ([0, 256, 192, 0], 'COL'),
+        # Wrong number of values
+        ([256, 0, 192], None),
+    ],
+)
+def test_acquisition_matrix_uninterpretable(
+    matrix: list[int],
+    phase_direction: str | None,
+    caplog: pytest.LogCaptureFixture,
+):
+    attributes: dict[str, Any] = {'AcquisitionMatrix': matrix}
+    if phase_direction is not None:
+        attributes['InPlanePhaseEncodingDirection'] = phase_direction
+
+    with caplog.at_level('WARNING', logger='highdicom.legacy.sop'):
+        converted = _convert_mr_with_attributes(**attributes)
+
+    item = _get_fov_geometry_item(converted)
+    if item is not None:
+        assert 'MRAcquisitionFrequencyEncodingSteps' not in item
+        assert 'MRAcquisitionPhaseEncodingStepsInPlane' not in item
+
+    assert any('AcquisitionMatrix' in r.getMessage() for r in caplog.records)
+
+
+def test_no_acquisition_matrix():
+    converted = _convert_mr_with_attributes()
+
+    item = _get_fov_geometry_item(converted)
+    if item is not None:
+        assert 'MRAcquisitionFrequencyEncodingSteps' not in item
+        assert 'MRAcquisitionPhaseEncodingStepsInPlane' not in item
+
+
+@pytest.mark.parametrize(
+    'n_steps,percent_sampling',
+    [
+        # Values seen in real data from different vendors, none of which
+        # should influence the result:
+        (164, 100),  # larger than the matrix phase dimension
+        (32, None),  # reduced (parallel imaging)
+        (192, 50),  # inconsistent with PercentSampling
+        (None, 60),
+    ],
+)
+def test_number_of_phase_encoding_steps_ignored(
+    n_steps: int | None,
+    percent_sampling: float | None,
+    caplog: pytest.LogCaptureFixture,
+):
+    """The in-plane phase steps come from the acquisition matrix alone, and
+    neither NumberOfPhaseEncodingSteps nor PercentSampling are used to
+    override or cross-check it."""
+    attributes: dict[str, Any] = {
+        'AcquisitionMatrix': [256, 0, 0, 192],
+        'InPlanePhaseEncodingDirection': 'COL',
+    }
+    if n_steps is not None:
+        attributes['NumberOfPhaseEncodingSteps'] = n_steps
+    if percent_sampling is not None:
+        attributes['PercentSampling'] = percent_sampling
+
+    with caplog.at_level('WARNING', logger='highdicom.legacy.sop'):
+        converted = _convert_mr_with_attributes(**attributes)
+
+    item = _get_fov_geometry_item(converted)
+    assert item is not None
+    assert item.MRAcquisitionFrequencyEncodingSteps == 256
+    assert item.MRAcquisitionPhaseEncodingStepsInPlane == 192
+
+    # No spurious warnings about the unused attributes
+    assert not any(
+        'PhaseEncodingSteps' in r.getMessage() or
+        'PercentSampling' in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_acquisition_matrix_only_source_creates_group():
+    """The group should be created even if the matrix is the only source."""
+    converted = _convert_mr_with_attributes(
+        AcquisitionMatrix=[0, 256, 192, 0],
+    )
+
+    item = _get_fov_geometry_item(converted)
+    assert item is not None
+    assert item.MRAcquisitionFrequencyEncodingSteps == 256
+    assert item.MRAcquisitionPhaseEncodingStepsInPlane == 192
+
+
+@pytest.mark.parametrize(
+    'keyword,value,expected',
+    [
+        ('InversionTime', 40.0, [40.0]),
+        ('InversionTime', 2500, [2500.0]),
+        ('InversionTimes', [100.0, 200.0], [100.0, 200.0]),
+    ],
+)
+def test_inversion_times(keyword: str, value: Any, expected: list[float]):
+    converted = _convert_mr_with_attributes(**{keyword: value})
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    item = sfgs.MRModifierSequence[0]
+    assert np.atleast_1d(item.InversionTimes).tolist() == expected
+    assert keyword not in converted
+
+
+@pytest.mark.parametrize(
+    'frequency',
+    [63.831639, 127.780301, 298.0, 2.7],
+)
+def test_transmitter_frequency(frequency: float):
+    converted = _convert_mr_with_attributes(ImagingFrequency=frequency)
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    item = sfgs.MRImagingModifierSequence[0]
+    assert item.TransmitterFrequency == pytest.approx(frequency)
+    assert 'ImagingFrequency' not in converted
+
+
+def test_transmitter_frequency_prefers_transmitter_keyword():
+    converted = _convert_mr_with_attributes(
+        TransmitterFrequency=63.9,
+        ImagingFrequency=64.0,
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    item = sfgs.MRImagingModifierSequence[0]
+    assert item.TransmitterFrequency == pytest.approx(63.9)
+
+
+def test_imaging_modifier_sequence_combines_attributes():
+    """PixelBandwidth and TransmitterFrequency share a functional group, so
+    neither should overwrite the other."""
+    converted = _convert_mr_with_attributes(
+        PixelBandwidth=122.0,
+        ImagingFrequency=63.831639,
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    item = sfgs.MRImagingModifierSequence[0]
+    assert item.PixelBandwidth == pytest.approx(122.0)
+    assert item.TransmitterFrequency == pytest.approx(63.831639)
+
+
+@pytest.mark.parametrize(
+    'keyword,value,dest_seq,dest_kw',
+    [
+        # Values are copied as-is, even if they look implausible
+        ('InversionTime', 0.0, 'MRModifierSequence', 'InversionTimes'),
+        (
+            'ImagingFrequency',
+            638536410,
+            'MRImagingModifierSequence',
+            'TransmitterFrequency',
+        ),
+    ],
+)
+def test_values_copied_without_validation(
+    keyword: str,
+    value: float,
+    dest_seq: str,
+    dest_kw: str,
+):
+    converted = _convert_mr_with_attributes(**{keyword: value})
+
+    item = converted.SharedFunctionalGroupsSequence[0][dest_seq][0]
+    assert np.atleast_1d(item[dest_kw].value).tolist() == [value]
+
+
+def _get_unassigned_shared_item(converted: Dataset) -> Dataset:
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    return sfgs.UnassignedSharedConvertedAttributesSequence[0]
+
+
+@pytest.mark.parametrize(
+    'scan_options,expected',
+    [
+        ('PFP', {'PartialFourier': 'YES', 'PartialFourierDirection': 'PHASE'}),
+        (
+            'PFF',
+            {'PartialFourier': 'YES', 'PartialFourierDirection': 'FREQUENCY'},
+        ),
+        (
+            ['PFF', 'PFP'],
+            {
+                'PartialFourier': 'YES',
+                'PartialFourierDirection': 'COMBINATION',
+            },
+        ),
+        ('SP', {'SpatialPresaturation': 'SLAB'}),
+        (
+            ['FAST_GEMS', 'SAT_GEMS', 'PFF', 'FS'],
+            {
+                'PartialFourier': 'YES',
+                'PartialFourierDirection': 'FREQUENCY',
+                'SpatialPresaturation': 'SLAB',
+            },
+        ),
+        ('SAT1', {'SpatialPresaturation': 'SLAB'}),
+        (['PFP', 'SAT2'], {
+            'PartialFourier': 'YES',
+            'PartialFourierDirection': 'PHASE',
+            'SpatialPresaturation': 'SLAB',
+        }),
+    ],
+)
+def test_scan_options_mr_modifier(
+    scan_options: str | list[str],
+    expected: dict[str, str],
+):
+    converted = _convert_mr_with_attributes(ScanOptions=scan_options)
+
+    item = converted.SharedFunctionalGroupsSequence[0].MRModifierSequence[0]
+    for kw, value in expected.items():
+        assert item[kw].value == value
+
+    # Only positive inference: nothing else is set
+    assert set(item.dir()) == set(expected.keys())
+
+    # Original attribute is retained
+    assert 'ScanOptions' in _get_unassigned_shared_item(converted)
+
+
+@pytest.mark.parametrize(
+    'scan_options',
+    [
+        # Ambiguous or unmapped values
+        'FC',
+        'CG',
+        'RG',
+        'PPG',
+        'PER',
+        'OTHER',
+        ['FAST_GEMS', 'FC_SLICE_AX_GEMS', 'FC', 'TRF_GEMS', 'FILTERED_GEMS'],
+        # Maps to the pulse sequence module only
+        'FS',
+    ],
+)
+def test_scan_options_unmapped(scan_options: str | list[str]):
+    converted = _convert_mr_with_attributes(ScanOptions=scan_options)
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    assert 'MRModifierSequence' not in sfgs
+    assert 'ScanOptions' in _get_unassigned_shared_item(converted)
+
+
+@pytest.mark.parametrize(
+    'scanning_sequence,expected',
+    [
+        ('IR', 'YES'),
+        (['SE', 'IR'], 'YES'),
+        ('SE', None),
+        (['GR', 'EP'], None),
+    ],
+)
+def test_scanning_sequence_inversion_recovery(
+    scanning_sequence: str | list[str],
+    expected: str | None,
+):
+    converted = _convert_mr_with_attributes(
+        ScanningSequence=scanning_sequence
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    if expected is None:
+        assert 'MRModifierSequence' not in sfgs
+    else:
+        item = sfgs.MRModifierSequence[0]
+        assert item.InversionRecovery == expected
+    assert 'ScanningSequence' in _get_unassigned_shared_item(converted)
+
+
+def test_mr_modifier_combines_inversion_attributes():
+    converted = _convert_mr_with_attributes(
+        ScanningSequence=['SE', 'IR'],
+        InversionTime=2500.0,
+        ScanOptions='PFP',
+    )
+
+    item = converted.SharedFunctionalGroupsSequence[0].MRModifierSequence[0]
+    assert item.InversionRecovery == 'YES'
+    assert np.atleast_1d(item.InversionTimes).tolist() == [2500.0]
+    assert item.PartialFourier == 'YES'
+
+
+def test_scan_options_per_frame():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    values = ['PFP', 'PFF', 'NONE']
+    for ds, value in zip(legacy_datasets, values):
+        ds.ScanOptions = value
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    assert 'MRModifierSequence' not in sfgs
+
+    directions = []
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        if 'MRModifierSequence' in pffg:
+            directions.append(
+                pffg.MRModifierSequence[0].PartialFourierDirection
+            )
+        else:
+            directions.append(None)
+    # Frames may be re-ordered during conversion
+    assert sorted(directions, key=str) == sorted(
+        ['PHASE', 'FREQUENCY', None], key=str
+    )
+
+
+@pytest.mark.parametrize(
+    'attributes,expected',
+    [
+        ({'ScanOptions': 'FS'}, {'SpectrallySelectedSuppression': 'FAT'}),
+        (
+            {'ScanOptions': ['PFP', 'FS']},
+            {'SpectrallySelectedSuppression': 'FAT'},
+        ),
+        (
+            {'SequenceVariant': 'TRSS'},
+            {'SteadyStatePulseSequence': 'TIME_REVERSED'},
+        ),
+        (
+            {'SequenceVariant': ['SK', 'SP', 'OSP'], 'MRAcquisitionType': '2D'},
+            {'OversamplingPhase': '2D', 'MRAcquisitionType': '2D'},
+        ),
+        # Oversampling direction is ambiguous in 3D
+        (
+            {'SequenceVariant': ['SK', 'SP', 'OSP'], 'MRAcquisitionType': '3D'},
+            {'MRAcquisitionType': '3D'},
+        ),
+        # Oversampling direction is unknown without the acquisition type
+        ({'SequenceVariant': 'OSP'}, {}),
+        # Ambiguous values
+        ({'SequenceVariant': ['SS', 'SK', 'MTC', 'MP']}, {}),
+        ({'ScanOptions': ['PER', 'FC', 'SP']}, {}),
+    ],
+)
+def test_mr_pulse_sequence_module(
+    attributes: dict[str, Any],
+    expected: dict[str, str],
+):
+    converted = _convert_mr_with_attributes(**attributes)
+
+    pulse_sequence_keywords = [
+        'MRAcquisitionType',
+        'SpectrallySelectedSuppression',
+        'SteadyStatePulseSequence',
+        'OversamplingPhase',
+        'EchoPulseSequence',
+        'EchoPlanarPulseSequence',
+        'PulseSequenceName',
+        'SegmentedKSpaceTraversal',
+        'RectilinearPhaseEncodeReordering',
+    ]
+    for kw in pulse_sequence_keywords:
+        if kw in expected:
+            assert converted[kw].value == expected[kw]
+        else:
+            assert kw not in converted
+
+    # Original attributes are retained, except MRAcquisitionType, which
+    # is copied directly
+    unassigned = _get_unassigned_shared_item(converted)
+    for kw in ['ScanOptions', 'SequenceVariant']:
+        if kw in attributes:
+            assert kw in unassigned
+    assert 'MRAcquisitionType' not in unassigned
+
+
+def test_mr_pulse_sequence_module_per_frame_values():
+    """Image-level values are only derived from shared legacy values."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, ['FS', 'NONE', 'FS']):
+        ds.ScanOptions = value
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    assert 'SpectrallySelectedSuppression' not in converted
+
+
+def test_mr_pulse_sequence_module_requires_enhanced_groups():
+    attributes = {
+        'ScanOptions': ['PFP', 'FS', 'SP'],
+        'SequenceVariant': ['TRSS', 'OSP'],
+        'ScanningSequence': 'IR',
+        'MRAcquisitionType': '2D',
+    }
+
+    converted = _convert_mr_with_attributes(
+        include_enhanced_groups=False,
+        **attributes,
+    )
+
+    for kw in [
+        'SpectrallySelectedSuppression',
+        'SteadyStatePulseSequence',
+        'OversamplingPhase',
+        'MRAcquisitionType',
+    ]:
+        assert kw not in converted
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    assert 'MRModifierSequence' not in sfgs
+
+    unassigned = _get_unassigned_shared_item(converted)
+    for kw in attributes:
+        assert kw in unassigned
+
+
+@pytest.mark.parametrize(
+    'keyword,empty_value',
+    [
+        # Text VRs are read by pydicom as an empty string, not None
+        ('MRAcquisitionType', ''),
+        ('ScanOptions', ''),
+        ('ReceiveCoilName', ''),
+        ('EchoTime', None),
+        ('ReferencedImageSequence', []),
+    ],
+)
+def test_empty_attributes_treated_as_absent(keyword: str, empty_value: Any):
+    converted = _convert_mr_with_attributes(**{keyword: empty_value})
+
+    assert keyword not in converted
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    for seq in [
+        'MREchoSequence',
+        'MRReceiveCoilSequence',
+        'MRModifierSequence',
+        'ReferencedImageSequence',
+    ]:
+        assert seq not in sfgs
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        assert 'ReferencedImageSequence' not in pffg
+
+
+def test_empty_and_absent_attributes_are_consistent():
+    """An attribute that is empty in some datasets and absent in others is
+    not treated as varying between frames."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    legacy_datasets[0].ReceiveCoilName = ''
+    legacy_datasets[1].ReceiveCoilName = None
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        assert 'MRReceiveCoilSequence' not in pffg
+
+
+def test_empty_attribute_in_some_frames():
+    """Empty values behave the same way as missing values in some frames."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, ['Coil1', '', 'Coil1']):
+        ds.ReceiveCoilName = value
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    coil_names = []
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        if 'MRReceiveCoilSequence' in pffg:
+            coil_names.append(pffg.MRReceiveCoilSequence[0].ReceiveCoilName)
+        else:
+            coil_names.append(None)
+    assert sorted(coil_names, key=str) == ['Coil1', 'Coil1', None]
+
+
+@pytest.mark.parametrize(
+    'scanning_sequence,expected',
+    [
+        ('SE', {'EchoPulseSequence': 'SPIN'}),
+        ('GR', {'EchoPulseSequence': 'GRADIENT'}),
+        (['SE', 'GR'], {'EchoPulseSequence': 'BOTH'}),
+        (['SE', 'IR'], {'EchoPulseSequence': 'SPIN'}),
+        (
+            ['SE', 'EP'],
+            {'EchoPulseSequence': 'SPIN', 'EchoPlanarPulseSequence': 'YES'},
+        ),
+        (
+            ['GR', 'EP'],
+            {
+                'EchoPulseSequence': 'GRADIENT',
+                'EchoPlanarPulseSequence': 'YES',
+            },
+        ),
+        # Echo category cannot be determined from these alone
+        ('EP', {'EchoPlanarPulseSequence': 'YES'}),
+        ('IR', {}),
+        ('RM', {}),
+    ],
+)
+def test_scanning_sequence_mr_pulse_sequence(
+    scanning_sequence: str | list[str],
+    expected: dict[str, str],
+):
+    converted = _convert_mr_with_attributes(
+        ScanningSequence=scanning_sequence
+    )
+
+    for kw in ['EchoPulseSequence', 'EchoPlanarPulseSequence']:
+        if kw in expected:
+            assert converted[kw].value == expected[kw]
+        else:
+            assert kw not in converted
+
+    # Original attribute is retained
+    assert 'ScanningSequence' in _get_unassigned_shared_item(converted)
+
+
+def test_scanning_sequence_per_frame_values():
+    """Image-level values are only derived from shared legacy values."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, ['SE', 'GR', 'SE']):
+        ds.ScanningSequence = value
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    assert 'EchoPulseSequence' not in converted
+
+
+@pytest.mark.parametrize(
+    'attributes,expected',
+    [
+        ({'SequenceName': '*tse2d1_2'}, '*tse2d1_2'),
+        ({'PulseSequenceName': 'TSE'}, 'TSE'),
+        ({'PulseSequenceName': 'TSE', 'SequenceName': '*tse2d1_2'}, 'TSE'),
+        # Empty values are treated as absent
+        ({'PulseSequenceName': '', 'SequenceName': '*tse2d1_2'}, '*tse2d1_2'),
+        ({'SequenceName': ''}, None),
+    ],
+)
+def test_pulse_sequence_name(attributes: dict[str, str], expected: str | None):
+    converted = _convert_mr_with_attributes(**attributes)
+
+    if expected is None:
+        assert 'PulseSequenceName' not in converted
+    else:
+        assert converted.PulseSequenceName == expected
+
+    # SequenceName is only consumed if it was the source of the value
+    unassigned = _get_unassigned_shared_item(converted)
+    used_sequence_name = (
+        expected is not None and
+        attributes.get('SequenceName') == expected and
+        not attributes.get('PulseSequenceName')
+    )
+    if 'SequenceName' in attributes:
+        assert ('SequenceName' in unassigned) != used_sequence_name
+
+
+def test_pulse_sequence_name_requires_enhanced_groups():
+    converted = _convert_mr_with_attributes(
+        include_enhanced_groups=False,
+        SequenceName='*tse2d1_2',
+        ScanningSequence=['SE', 'EP'],
+    )
+
+    for kw in [
+        'PulseSequenceName',
+        'EchoPulseSequence',
+        'EchoPlanarPulseSequence',
+    ]:
+        assert kw not in converted
+    unassigned = _get_unassigned_shared_item(converted)
+    assert unassigned.SequenceName == '*tse2d1_2'
+
+
+def _get_timing_item(converted: Dataset) -> Dataset | None:
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    if 'MRTimingAndRelatedParametersSequence' not in sfgs:
+        return None
+    return sfgs.MRTimingAndRelatedParametersSequence[0]
+
+
+def test_gradient_output():
+    converted = _convert_mr_with_attributes(dBdt=20.5)
+
+    item = _get_timing_item(converted)
+    assert item is not None
+    assert item.GradientOutput == pytest.approx(20.5)
+    assert item.GradientOutputType == 'DB_DT'
+    assert 'dBdt' not in _get_unassigned_shared_item(converted)
+
+
+def test_sar():
+    converted = _convert_mr_with_attributes(SAR=1.25)
+
+    item = _get_timing_item(converted)
+    assert item is not None
+    assert len(item.SpecificAbsorptionRateSequence) == 1
+    sar_item = item.SpecificAbsorptionRateSequence[0]
+    assert sar_item.SpecificAbsorptionRateDefinition == 'IEC_WHOLE_BODY'
+    assert sar_item.SpecificAbsorptionRateValue == pytest.approx(1.25)
+
+
+def test_gradient_output_and_sar_combined():
+    converted = _convert_mr_with_attributes(dBdt=20.5, SAR=1.25)
+
+    item = _get_timing_item(converted)
+    assert item.GradientOutput == pytest.approx(20.5)
+    assert item.GradientOutputType == 'DB_DT'
+    sar_item = item.SpecificAbsorptionRateSequence[0]
+    assert sar_item.SpecificAbsorptionRateValue == pytest.approx(1.25)
+
+
+def test_no_gradient_output_or_sar():
+    converted = _convert_mr_with_attributes()
+
+    item = _get_timing_item(converted)
+    if item is not None:
+        assert 'GradientOutput' not in item
+        assert 'GradientOutputType' not in item
+        assert 'SpecificAbsorptionRateSequence' not in item
+
+
+def test_sar_per_frame():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, [1.0, 2.0, 3.0]):
+        ds.SAR = value
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    assert 'MRTimingAndRelatedParametersSequence' not in sfgs
+    values = sorted(
+        pffg.MRTimingAndRelatedParametersSequence[0]
+        .SpecificAbsorptionRateSequence[0]
+        .SpecificAbsorptionRateValue
+        for pffg in converted.PerFrameFunctionalGroupsSequence
+    )
+    assert values == pytest.approx([1.0, 2.0, 3.0])
+
+
+@pytest.mark.parametrize('keyword', ['dBdt', 'SAR'])
+def test_empty_gradient_output_and_sar(keyword: str):
+    converted = _convert_mr_with_attributes(**{keyword: None})
+
+    item = _get_timing_item(converted)
+    if item is not None:
+        assert 'GradientOutput' not in item
+        assert 'GradientOutputType' not in item
+        assert 'SpecificAbsorptionRateSequence' not in item
+
+
+def test_vendor_configs_combined():
+    combined = combine_vendor_configs(VENDOR_CONFIGS)
+
+    # Values from multiple vendors are all present
+    modifier_map = combined.scan_options_mr_modifier_map
+    assert modifier_map['SAT_GEMS'] == ('SpatialPresaturation', 'SLAB')
+    assert modifier_map['SAT1'] == ('SpatialPresaturation', 'SLAB')
+
+
+def test_combine_vendor_configs_identical_duplicates():
+    config_a = VendorConfig(
+        name='A',
+        scan_options_mr_modifier_map={'X': ('SpatialPresaturation', 'SLAB')},
+    )
+    config_b = VendorConfig(
+        name='B',
+        scan_options_mr_modifier_map={
+            'X': ('SpatialPresaturation', 'SLAB'),
+            'Y': ('SpatialPresaturation', 'SLAB'),
+        },
+        sequence_variant_mr_pulse_sequence_map={
+            'Z': ('SteadyStatePulseSequence', 'TIME_REVERSED'),
+        },
+    )
+
+    combined = combine_vendor_configs([config_a, config_b])
+
+    assert set(combined.scan_options_mr_modifier_map) == {'X', 'Y'}
+    assert set(combined.sequence_variant_mr_pulse_sequence_map) == {'Z'}
+    assert combined.scan_options_mr_pulse_sequence_map == {}
+
+
+def test_combine_vendor_configs_conflict():
+    config_a = VendorConfig(
+        name='A',
+        scan_options_mr_modifier_map={'X': ('SpatialPresaturation', 'SLAB')},
+    )
+    config_b = VendorConfig(
+        name='B',
+        scan_options_mr_modifier_map={'X': ('PartialFourier', 'YES')},
+    )
+
+    with pytest.raises(ValueError, match="'X'"):
+        combine_vendor_configs([config_a, config_b])
