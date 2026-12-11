@@ -966,6 +966,32 @@ class _LegacyConversionRunner:
                 self._pixel_value_transformation_custom_logic
             ),
         )
+        self._add_functional_group(
+            "CardiacSynchronizationSequence",
+            [
+                # It is an approximation to assume that the legacy trigger
+                # time (relative to the echo peak in MR, or the start of data
+                # acquisition in PET) corresponds to the frame reference
+                # datetime
+                _AttributeConfig(
+                    "NominalCardiacTriggerDelayTime",
+                    src_kws=["TriggerTime"],
+                ),
+            ],
+            optional_attributes=[
+                _AttributeConfig(
+                    "RRIntervalTimeNominal",
+                    src_kws=["NominalInterval"],
+                ),
+                _AttributeConfig("HeartRate"),
+                _AttributeConfig("LowRRValue"),
+                _AttributeConfig("HighRRValue"),
+                _AttributeConfig("IntervalsAcquired"),
+                _AttributeConfig("IntervalsRejected"),
+            ],
+            custom_logic_callback=self._cardiac_synchronization_custom_logic,
+            required=False,
+        )
 
         if self._destination.SOPClassUID in (
             LegacyConvertedEnhancedCTImageStorage,
@@ -2322,12 +2348,45 @@ class _LegacyConversionRunner:
                     source.TriggerTime is not None and
                     "FrameReferenceDateTime" not in source
                 ):
-                    trigger_time_in_millisecond = int(source.TriggerTime)
+                    trigger_time_in_millisecond = float(source.TriggerTime)
                     if trigger_time_in_millisecond > 0:
-                        t_delta = timedelta(trigger_time_in_millisecond)
+                        t_delta = timedelta(
+                            milliseconds=trigger_time_in_millisecond
+                        )
                         fa_dt += t_delta
 
             destination.FrameAcquisitionDateTime = fa_dt
+
+    def _cardiac_synchronization_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the CardiacSynchronizationSequence.
+
+        This calculates the Nominal Percentage of Cardiac Phase (0020,9241),
+        which is defined as the nominal time relative to the preceding R peak
+        divided by the nominal R-R interval multiplied by 100.
+
+        Parameters
+        ----------
+        source: pydicom.Dataset
+            Dataset to copy from.
+        destination: pydicom.Dataset
+            Dataset to copy to.
+
+        """
+        if (
+            "NominalCardiacTriggerDelayTime" in destination and
+            "RRIntervalTimeNominal" in destination
+        ):
+            rr_interval = float(destination.RRIntervalTimeNominal)
+            if rr_interval != 0.0:
+                destination.NominalPercentageOfCardiacPhase = (
+                    100.0 *
+                    float(destination.NominalCardiacTriggerDelayTime) /
+                    rr_interval
+                )
 
     def _ct_exposure_custom_logic(
         self,

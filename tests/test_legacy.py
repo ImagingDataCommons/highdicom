@@ -3162,3 +3162,205 @@ def test_combine_vendor_configs_conflict():
 
     with pytest.raises(ValueError, match="'X'"):
         combine_vendor_configs([config_a, config_b])
+
+
+def _get_cardiac_sync_item(converted: Dataset) -> Dataset | None:
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    if 'CardiacSynchronizationSequence' not in sfgs:
+        return None
+    return sfgs.CardiacSynchronizationSequence[0]
+
+
+def test_cardiac_synchronization():
+    converted = _convert_mr_with_attributes(
+        TriggerTime=250.0,
+        NominalInterval=1000.0,
+        HeartRate=60,
+        LowRRValue=900,
+        HighRRValue=1100,
+        IntervalsAcquired=12,
+        IntervalsRejected=2,
+    )
+
+    item = _get_cardiac_sync_item(converted)
+    assert item is not None
+    assert item.NominalCardiacTriggerDelayTime == pytest.approx(250.0)
+    assert item.RRIntervalTimeNominal == pytest.approx(1000.0)
+    assert item.NominalPercentageOfCardiacPhase == pytest.approx(25.0)
+    assert item.HeartRate == 60
+    assert item.LowRRValue == 900
+    assert item.HighRRValue == 1100
+    assert item.IntervalsAcquired == 12
+    assert item.IntervalsRejected == 2
+
+    unassigned = _get_unassigned_shared_item(converted)
+    for kw in [
+        'TriggerTime',
+        'NominalInterval',
+        'HeartRate',
+        'LowRRValue',
+        'HighRRValue',
+        'IntervalsAcquired',
+        'IntervalsRejected',
+    ]:
+        assert kw not in unassigned
+
+
+def test_cardiac_synchronization_trigger_time_only():
+    converted = _convert_mr_with_attributes(TriggerTime=250.0)
+
+    item = _get_cardiac_sync_item(converted)
+    assert item is not None
+    assert item.NominalCardiacTriggerDelayTime == pytest.approx(250.0)
+    assert 'RRIntervalTimeNominal' not in item
+    assert 'NominalPercentageOfCardiacPhase' not in item
+
+
+def test_cardiac_synchronization_zero_nominal_interval():
+    converted = _convert_mr_with_attributes(
+        TriggerTime=0.0,
+        NominalInterval=0.0,
+    )
+
+    item = _get_cardiac_sync_item(converted)
+    assert item is not None
+    assert item.NominalCardiacTriggerDelayTime == pytest.approx(0.0)
+    assert item.RRIntervalTimeNominal == pytest.approx(0.0)
+    assert 'NominalPercentageOfCardiacPhase' not in item
+
+
+@pytest.mark.parametrize(
+    'attributes',
+    [
+        {},
+        {'TriggerTime': None},
+    ],
+)
+def test_cardiac_synchronization_absent(attributes: dict[str, Any]):
+    converted = _convert_mr_with_attributes(**attributes)
+
+    assert _get_cardiac_sync_item(converted) is None
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        assert 'CardiacSynchronizationSequence' not in pffg
+
+
+def test_cardiac_synchronization_requires_trigger_time_when_strict():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        ds.HeartRate = 60
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=True,
+    )
+
+    assert _get_cardiac_sync_item(converted) is None
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        assert 'CardiacSynchronizationSequence' not in pffg
+
+
+def test_cardiac_synchronization_per_frame():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, trigger_time in zip(legacy_datasets, [100.0, 300.0, 500.0]):
+        ds.TriggerTime = trigger_time
+        ds.NominalInterval = 1000.0
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    assert _get_cardiac_sync_item(converted) is None
+    pairs = sorted(
+        (
+            float(item.NominalCardiacTriggerDelayTime),
+            float(item.NominalPercentageOfCardiacPhase),
+        )
+        for item in (
+            pffg.CardiacSynchronizationSequence[0]
+            for pffg in converted.PerFrameFunctionalGroupsSequence
+        )
+    )
+    assert pairs == pytest.approx([(100.0, 10.0), (300.0, 30.0), (500.0, 50.0)])
+
+
+def test_cardiac_synchronization_pet():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.PT, 1, True, True
+    )
+    for ds in legacy_datasets:
+        ds.TriggerTime = 200.0
+        ds.NominalInterval = 800.0
+
+    converted = LegacyConvertedEnhancedPETImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    item = _get_cardiac_sync_item(converted)
+    assert item is not None
+    assert item.NominalCardiacTriggerDelayTime == pytest.approx(200.0)
+    assert item.RRIntervalTimeNominal == pytest.approx(800.0)
+    assert item.NominalPercentageOfCardiacPhase == pytest.approx(25.0)
+
+
+@pytest.mark.parametrize(
+    'trigger_time,expected_offset',
+    [
+        (250.0, timedelta(milliseconds=250)),
+        (12.5, timedelta(microseconds=12500)),
+        (0.0, timedelta(0)),
+    ],
+)
+def test_frame_acquisition_datetime_trigger_time(
+    trigger_time: float,
+    expected_offset: timedelta,
+):
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    # Trigger time is only used if acquisition date and time are shared
+    for ds in legacy_datasets:
+        ds.AcquisitionDate = legacy_datasets[0].AcquisitionDate
+        ds.AcquisitionTime = legacy_datasets[0].AcquisitionTime
+        ds.TriggerTime = trigger_time
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    acquisition_datetime = datetime.combine(
+        DA(legacy_datasets[0].AcquisitionDate),
+        TM(legacy_datasets[0].AcquisitionTime),
+    )
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        frame_content = pffg.FrameContentSequence[0]
+        assert (
+            frame_content.FrameAcquisitionDateTime ==
+            acquisition_datetime + expected_offset
+        )
