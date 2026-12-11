@@ -323,16 +323,25 @@ def _get_allowed_functional_groups(
     include_enhanced_groups: bool,
 ) -> set[str]:
     modules = [
-        f'legacy-converted-enhanced-{modality}-image-multi-frame-functional-groups'
+        (
+            f'legacy-converted-enhanced-{modality}-'
+            'image-multi-frame-functional-groups'
+        )
     ]
     if include_enhanced_groups:
-        modules.append(f'enhanced-{modality}-image-multi-frame-functional-groups')
+        modules.append(
+            f'enhanced-{modality}-image-multi-frame-functional-groups'
+        )
 
     sequences = set()
     for m in modules:
         tree = construct_module_tree(m)
         sequences.update(
-            tree['attributes']['PerFrameFunctionalGroupsSequence']['attributes'].keys()
+            tree
+            ['attributes']
+            ['PerFrameFunctionalGroupsSequence']
+            ['attributes']
+            .keys()
         )
 
     return sequences
@@ -1367,10 +1376,18 @@ class _LegacyConversionRunner:
         params = []
         for t in rule.source_tags:
             if t.is_private:
-                tup = (cast(str, rule.private_creator_name), t)
-                if tup not in self._private_tag_shared_dict:
+                if self._skip_private_attributes:
                     return None
-                location_tag = self._private_tag_shared_dict[tup][0]
+                # Find the location of the private block in this dataset,
+                # since it may differ between datasets
+                try:
+                    block = source.private_block(
+                        t.group,
+                        cast(str, rule.private_creator_name),
+                    )
+                except KeyError:
+                    return None
+                location_tag = block.get_tag(t.element & 0xFF)
             else:
                 location_tag = t
 

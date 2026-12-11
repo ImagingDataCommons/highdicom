@@ -281,7 +281,8 @@ attributes (such as "Scan Options", "Sequence Variant" and "Scanning
 Sequence") that are defined by the standard or used by particular
 manufacturers, as well as some vendor-specific private attributes (for example,
 Philips private attributes are used to determine the RF and gradient echo train
-lengths). All default rules are applied to all legacy images, regardless
+lengths, and GE private attributes are used to describe parallel imaging). All
+default rules are applied to all legacy images, regardless
 of manufacturer. You can list the default rules for a modality as follows:
 
 .. code-block:: python

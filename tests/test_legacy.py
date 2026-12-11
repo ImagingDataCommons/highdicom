@@ -2654,7 +2654,7 @@ def test_scan_options_mr_modifier(
         'PPG',
         'PER',
         'OTHER',
-        ['FAST_GEMS', 'FC_SLICE_AX_GEMS', 'FC', 'TRF_GEMS', 'FILTERED_GEMS'],
+        ['FAST_GEMS', 'TRF_GEMS', 'FILTERED_GEMS'],
         # Maps to the pulse sequence module only
         'FS',
     ],
@@ -4080,3 +4080,304 @@ def test_philips_echo_train_lengths_require_enhanced_groups():
 
     item = _get_timing_item(converted)
     assert item is None or 'RFEchoTrainLength' not in item
+
+
+def _convert_mr_with_private(
+    private: list[tuple[int, str, int, str, Any]],
+    attributes: dict[str, Any] | None = None,
+    per_frame_private: list[list[tuple[int, str, int, str, Any]]] | None = None,
+    **kwargs: Any,
+) -> Dataset:
+    """Convert MR datasets with added private (and standard) attributes.
+
+    Private attributes are given as (group, creator, element, VR, value).
+
+    """
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for i, ds in enumerate(legacy_datasets):
+        elements = list(private)
+        if per_frame_private is not None:
+            elements += per_frame_private[i]
+        for group, creator, element, vr, value in elements:
+            block = ds.private_block(group, creator, create=True)
+            block.add_new(element, vr, value)
+        for keyword, value in (attributes or {}).items():
+            setattr(ds, keyword, value)
+
+    return LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        **kwargs,
+    )
+
+
+_PHILIPS_MR = 'Philips MR Imaging DD 001'
+
+
+@pytest.mark.parametrize(
+    'frequency,phase,expected,expected_direction',
+    [
+        ('N', 'Y', 'YES', 'PHASE'),
+        ('Y', 'N', 'YES', 'FREQUENCY'),
+        ('Y', 'Y', 'YES', 'COMBINATION'),
+        ('N', 'N', 'NO', None),
+    ],
+)
+def test_philips_partial_fourier(
+    frequency: str,
+    phase: str,
+    expected: str,
+    expected_direction: str | None,
+):
+    converted = _convert_mr_with_private([
+        (0x2005, _PHILIPS_MR, 0x28, 'CS', frequency),
+        (0x2005, _PHILIPS_MR, 0x29, 'CS', phase),
+    ])
+
+    item = _get_modifier_item(converted)
+    assert item.PartialFourier == expected
+    if expected_direction is None:
+        assert 'PartialFourierDirection' not in item
+    else:
+        assert item.PartialFourierDirection == expected_direction
+
+
+@pytest.mark.parametrize(
+    'flag,expected',
+    [('Y', 'SLAB'), ('N', 'NONE')],
+)
+def test_philips_spatial_presaturation(flag: str, expected: str):
+    converted = _convert_mr_with_private([
+        (0x2005, _PHILIPS_MR, 0x2F, 'CS', flag),
+    ])
+
+    assert _get_modifier_item(converted).SpatialPresaturation == expected
+
+
+@pytest.mark.parametrize(
+    'flag,expected',
+    [('Y', None), ('N', 'NONE')],
+)
+def test_philips_spoiling(flag: str, expected: str | None):
+    converted = _convert_mr_with_private([
+        (0x2005, _PHILIPS_MR, 0x38, 'CS', flag),
+    ])
+
+    item = _get_modifier_item(converted)
+    if expected is None:
+        assert item is None or 'Spoiling' not in item
+    else:
+        assert item.Spoiling == expected
+
+
+def test_private_rule_block_position_varies():
+    """Private tags are found even if the block position differs between
+    datasets."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for i, ds in enumerate(legacy_datasets):
+        # Reserve a different number of blocks before the Philips block
+        for j in range(i):
+            ds.private_block(0x2005, f'OTHER CREATOR {j}', create=True)
+        block = ds.private_block(0x2005, _PHILIPS_MR, create=True)
+        block.add_new(0x2F, 'CS', 'Y')
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    # The private elements are at different locations, so are treated as
+    # per-frame
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        assert pffg.MRModifierSequence[0].SpatialPresaturation == 'SLAB'
+
+
+_GE_PARM = 'GEMS_PARM_01'
+
+
+@pytest.mark.parametrize(
+    'r_factors,asset_data,expected',
+    [
+        # Values from real GE series
+        (
+            [0.5, 1],
+            ['10000', '7', '5', '1', 'asset', 'YES', 'ASSET'],
+            ('YES', 'SENSE', 2.0, 1.0),
+        ),
+        (
+            [0.5625, 1],
+            ['10000', '11', '-1', '0', '', 'YES', 'ARC'],
+            ('YES', 'OTHER', 1.0 / 0.5625, 1.0),
+        ),
+        # Older software versions do not specify the technique
+        (
+            [0.5, 1],
+            ['10000', '2', '2', '1', 'generic'],
+            ('YES', None, 2.0, 1.0),
+        ),
+        (
+            [1, 1],
+            ['10000', '0', '-1', '0', '', 'NO'],
+            ('NO', None, None, None),
+        ),
+        (
+            [1, 0.5],
+            None,
+            ('YES', None, 1.0, 2.0),
+        ),
+    ],
+)
+def test_ge_parallel_acquisition(
+    r_factors: list[float],
+    asset_data: list[str] | None,
+    expected: tuple[str, str | None, float | None, float | None],
+):
+    private = [(0x0043, _GE_PARM, 0x83, 'DS', r_factors)]
+    if asset_data is not None:
+        private.append((0x0043, _GE_PARM, 0x84, 'LO', asset_data))
+    converted = _convert_mr_with_private(private)
+
+    item = _get_modifier_item(converted)
+    acquisition, technique, in_plane, out_of_plane = expected
+    assert item.ParallelAcquisition == acquisition
+    for keyword, value in [
+        ('ParallelAcquisitionTechnique', technique),
+        ('ParallelReductionFactorInPlane', in_plane),
+        ('ParallelReductionFactorOutOfPlane', out_of_plane),
+    ]:
+        if value is None:
+            assert keyword not in item
+        else:
+            assert item[keyword].value == pytest.approx(value)
+
+
+def test_ge_parallel_acquisition_unknown_vr():
+    converted = _convert_mr_with_private([
+        (0x0043, _GE_PARM, 0x83, 'UN', b'0.5\\1 '),
+        (0x0043, _GE_PARM, 0x84, 'UN', b'10000\\7\\5\\1\\asset\\YES\\ASSET '),
+    ])
+
+    item = _get_modifier_item(converted)
+    assert item.ParallelAcquisition == 'YES'
+    assert item.ParallelAcquisitionTechnique == 'SENSE'
+    assert item.ParallelReductionFactorInPlane == 2.0
+
+
+@pytest.mark.parametrize(
+    'scan_options,expected_direction',
+    [
+        (['FC_SLICE_AX_GEMS', 'FC'], 'SLICE_SELECT'),
+        (['FC_FREQ_AX_GEMS', 'FC'], 'FREQUENCY'),
+        (['FC_SLICE_AX_GEMS', 'FC_FREQ_AX_GEMS', 'FC'], 'SLICE_AND_FREQ'),
+        ('FC', None),
+    ],
+)
+def test_flow_compensation_direction(
+    scan_options: str | list[str],
+    expected_direction: str | None,
+):
+    converted = _convert_mr_with_attributes(ScanOptions=scan_options)
+
+    item = _get_modifier_item(converted)
+    if expected_direction is None:
+        assert item is None or 'FlowCompensationDirection' not in item
+    else:
+        assert item.FlowCompensationDirection == expected_direction
+    # The type of flow compensation cannot be determined
+    assert item is None or 'FlowCompensation' not in item
+
+
+_SIEMENS_SDI = 'SIEMENS MR SDI 02'
+_SIEMENS_HEADER = 'SIEMENS MR HEADER'
+
+
+@pytest.mark.parametrize(
+    'pat_mode_text,acquisition_type,expected',
+    [
+        # Values from real Siemens XA series
+        ('p2', '2D', ('YES', 'OTHER', 2.0)),
+        ('p3', '2D', ('YES', 'OTHER', 3.0)),
+        # The reduction factor is not used for 3D acquisitions
+        ('p4', '3D', ('YES', 'OTHER', None)),
+        # Unrecognized values
+        ('s2', '2D', None),
+        ('p2x2', '3D', None),
+        ('p1', '2D', None),
+    ],
+)
+def test_siemens_parallel_acquisition(
+    pat_mode_text: str,
+    acquisition_type: str,
+    expected: tuple[str, str, float | None] | None,
+):
+    converted = _convert_mr_with_private(
+        [(0x0021, _SIEMENS_SDI, 0x56, 'LO', pat_mode_text)],
+        attributes={'MRAcquisitionType': acquisition_type},
+    )
+
+    item = _get_modifier_item(converted)
+    keywords = [
+        'ParallelAcquisition',
+        'ParallelAcquisitionTechnique',
+        'ParallelReductionFactorInPlane',
+    ]
+    if expected is None:
+        assert item is None or not any(kw in item for kw in keywords)
+        return
+    for keyword, value in zip(keywords, expected):
+        if value is None:
+            assert keyword not in item
+        else:
+            assert item[keyword].value == value
+    assert 'ParallelReductionFactorOutOfPlane' not in item
+
+
+@pytest.mark.parametrize(
+    'value,expected,expected_direction',
+    [
+        # Values from real Siemens series
+        ('No', 'NONE', None),
+        ('Yes', None, None),
+        ('Read', None, 'FREQUENCY'),
+        ('Slice&Read', None, 'SLICE_AND_FREQ'),
+        # Other combinations of directions
+        ('Slice', None, 'SLICE_SELECT'),
+        ('Phase', None, 'PHASE'),
+        ('Phase&Read', None, 'PHASE_AND_FREQ'),
+        ('Slice&Phase', None, 'SLICE_AND_PHASE'),
+        ('Slice&Read&Phase', None, 'SLICE_FREQ_PHASE'),
+        ('Something&Read', None, None),
+    ],
+)
+def test_siemens_flow_compensation(
+    value: str,
+    expected: str | None,
+    expected_direction: str | None,
+):
+    converted = _convert_mr_with_private(
+        [(0x0019, _SIEMENS_HEADER, 0x11, 'SH', value)],
+    )
+
+    item = _get_modifier_item(converted)
+    for keyword, expected_value in [
+        ('FlowCompensation', expected),
+        ('FlowCompensationDirection', expected_direction),
+    ]:
+        if expected_value is None:
+            assert item is None or keyword not in item
+        else:
+            assert item[keyword].value == expected_value

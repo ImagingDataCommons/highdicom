@@ -1,5 +1,8 @@
 """Legacy MR harmonization rules specific to Philips.
 
+Rules for the MR Modifier Sequence use the private Y/N flags of the "Philips
+MR Imaging DD 001" private creator.
+
 The RF and gradient echo train lengths cannot be determined from standard
 legacy attributes, since Philips populates Echo Train Length (0018,0091) with
 the EPI factor, TSE factor or TFE factor depending on the sequence type. They
@@ -23,6 +26,13 @@ _PRIVATE_CREATOR = "Philips Imaging DD 001"
 _SCANNING_TECHNIQUE_TAG = Tag(0x2001, 0x1020)
 _EPI_FACTOR_TAG = Tag(0x2001, 0x1013)
 _ECHO_TRAIN_LENGTH_TAG = Tag(0x2001, 0x1082)
+
+# Y/N flags describing the acquisition
+_MR_PRIVATE_CREATOR = "Philips MR Imaging DD 001"
+_PARTIAL_FOURIER_FREQUENCY_TAG = Tag(0x2005, 0x1028)
+_PARTIAL_FOURIER_PHASE_TAG = Tag(0x2005, 0x1029)
+_SPATIAL_PRESATURATION_TAG = Tag(0x2005, 0x102F)
+_SPOILED_TAG = Tag(0x2005, 0x1038)
 
 # Turbo spin echo (including turbo inversion recovery): one excitation
 # produces a train of RF (spin) echoes, whose length is given by (2001,xx82)
@@ -110,6 +120,48 @@ def _gradient_echo_train_length(
     return None
 
 
+def _yes_no(value: Any) -> bool | None:
+    flag = _to_str(value)
+    if flag == "Y":
+        return True
+    if flag == "N":
+        return False
+    return None
+
+
+def _partial_fourier(frequency: Any, phase: Any) -> str | None:
+    flags = [_yes_no(frequency), _yes_no(phase)]
+    if any(f is True for f in flags):
+        return "YES"
+    if all(f is False for f in flags):
+        return "NO"
+    return None
+
+
+def _partial_fourier_direction(frequency: Any, phase: Any) -> str | None:
+    in_frequency = _yes_no(frequency) is True
+    in_phase = _yes_no(phase) is True
+    if in_frequency and in_phase:
+        return "COMBINATION"
+    if in_phase:
+        return "PHASE"
+    if in_frequency:
+        return "FREQUENCY"
+    return None
+
+
+def _spatial_presaturation(presaturation: Any) -> str | None:
+    return {True: "SLAB", False: "NONE", None: None}[_yes_no(presaturation)]
+
+
+def _spoiling(spoiled: Any) -> str | None:
+    # The type of spoiling (RF and/or gradient) is not known, so only the
+    # absence of spoiling is mapped
+    if _yes_no(spoiled) is False:
+        return "NONE"
+    return None
+
+
 CONFIG = MRVendorConfig(
     name="Philips",
     harmonization_rules=(
@@ -159,6 +211,60 @@ CONFIG = MRVendorConfig(
                 "spin echo (SE, TSE, TIR), and the EPI factor for spin echo "
                 "EPI (DwiSE), gradient echo (FFE, T1FFE, B-FFE, T1TFE, "
                 "B-TFE, FEEPI) and GraSE."
+            ),
+        ),
+        HarmonizationRule(
+            name="philips-partial-fourier",
+            destination_keyword="PartialFourier",
+            destination_sequence_keyword="MRModifierSequence",
+            source_tags=[
+                _PARTIAL_FOURIER_FREQUENCY_TAG,
+                _PARTIAL_FOURIER_PHASE_TAG,
+            ],
+            private_creator_name=_MR_PRIVATE_CREATOR,
+            mapping=_partial_fourier,
+            description=(
+                "Partial Fourier from the Philips partial Fourier frequency "
+                "(2005,xx28) and phase (2005,xx29) flags."
+            ),
+        ),
+        HarmonizationRule(
+            name="philips-partial-fourier-direction",
+            destination_keyword="PartialFourierDirection",
+            destination_sequence_keyword="MRModifierSequence",
+            source_tags=[
+                _PARTIAL_FOURIER_FREQUENCY_TAG,
+                _PARTIAL_FOURIER_PHASE_TAG,
+            ],
+            private_creator_name=_MR_PRIVATE_CREATOR,
+            mapping=_partial_fourier_direction,
+            description=(
+                "Partial Fourier direction from the Philips partial Fourier "
+                "frequency (2005,xx28) and phase (2005,xx29) flags."
+            ),
+        ),
+        HarmonizationRule(
+            name="philips-spatial-presaturation",
+            destination_keyword="SpatialPresaturation",
+            destination_sequence_keyword="MRModifierSequence",
+            source_tags=[_SPATIAL_PRESATURATION_TAG],
+            private_creator_name=_MR_PRIVATE_CREATOR,
+            mapping=_spatial_presaturation,
+            description=(
+                "Spatial presaturation (SLAB or NONE) from the Philips "
+                "spatial presaturation flag (2005,xx2F)."
+            ),
+        ),
+        HarmonizationRule(
+            name="philips-spoiling",
+            destination_keyword="Spoiling",
+            destination_sequence_keyword="MRModifierSequence",
+            source_tags=[_SPOILED_TAG],
+            private_creator_name=_MR_PRIVATE_CREATOR,
+            mapping=_spoiling,
+            description=(
+                "Spoiling (NONE only) from the Philips spoiled flag "
+                "(2005,xx38)."
             ),
         ),
     ),
