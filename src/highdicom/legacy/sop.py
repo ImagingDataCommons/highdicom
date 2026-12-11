@@ -46,6 +46,10 @@ from highdicom.content import VOILUTTransformation
 from highdicom.enum import PhotometricInterpretationValues
 from highdicom.frame import encode_frame, get_lossy_compression_attributes
 from highdicom.image import Image, _Image
+from highdicom.legacy.config import (
+    HarmonizationRule,
+    get_default_harmonization_rules,
+)
 from highdicom.spatial import get_series_volume_positions
 from highdicom.sr import CodedConcept
 from highdicom.uid import UID as hd_UID
@@ -54,7 +58,10 @@ from highdicom._standard_utils import (
     AttributeTypeValues,
     ModuleUsageValues,
     construct_module_tree,
+    get_iod_module_map,
+    get_module_attribute_map,
     get_module_usage,
+    get_sop_class_iod_map,
 )
 
 
@@ -168,6 +175,33 @@ def _istag_group_length(t: BaseTag) -> bool:
 
     """
     return t.element == 0
+
+
+def _normalize_private_tag(t: BaseTag, ds: Dataset) -> tuple[str, BaseTag]:
+    """Get a normalized representation of a private tag.
+
+    Parameters
+    ----------
+    t: pydicom.tag.BaseTag
+        The tag in question
+    ds: pydicom.Dataset
+        The dataset that the tag is drawn from.
+
+    Returns
+    -------
+    str:
+        Private creator name
+    pydicom.BaseTag:
+        Normalized version of the tag, removing the variable bits (first two
+        hex digits in the element part of the tag).
+
+    """
+    creator_tag = t.private_creator
+    if creator_tag not in ds:
+        creator_name = "UNKNOWN_CREATOR"
+    else:
+        creator_name = ds[t.private_creator].value
+    return creator_name, BaseTag(t & 0xFFFF_00FF)
 
 
 def _read_ambiguous_vr(dataset: Dataset, kw: str) -> int:
@@ -284,6 +318,75 @@ def _get_dimension_index_sequence_item(
     return index_ds
 
 
+def _get_allowed_functional_groups(
+    modality: str,
+    include_enhanced_groups: bool,
+) -> set[str]:
+    modules = [
+        (
+            f'legacy-converted-enhanced-{modality}-'
+            'image-multi-frame-functional-groups'
+        )
+    ]
+    if include_enhanced_groups:
+        modules.append(
+            f'enhanced-{modality}-image-multi-frame-functional-groups'
+        )
+
+    sequences = set()
+    for m in modules:
+        tree = construct_module_tree(m)
+        sequences.update(
+            tree
+            ['attributes']
+            ['PerFrameFunctionalGroupsSequence']
+            ['attributes']
+            .keys()
+        )
+
+    return sequences
+
+
+def _get_allowed_image_level_keywords(
+    modality: str,
+    sop_class_uid: str,
+    include_enhanced_groups: bool,
+) -> set[str]:
+    """Get keywords of attributes allowed at the top level of the dataset.
+
+    Parameters
+    ----------
+    modality: str
+        Modality in the form used in module names ("ct", "mr" or "pet").
+    sop_class_uid: str
+        SOP Class UID of the Legacy Converted Enhanced image.
+    include_enhanced_groups: bool
+        Whether to also include attributes allowed in the corresponding
+        Enhanced image IOD.
+
+    Returns
+    -------
+    set[str]:
+        Keywords of attributes that may be included at the top level of the
+        dataset.
+
+    """
+    iod_names = [get_sop_class_iod_map()[sop_class_uid]]
+    if include_enhanced_groups:
+        iod_names.append(f"enhanced-{modality}-image")
+
+    iod_module_map = get_iod_module_map()
+    module_attribute_map = get_module_attribute_map()
+    keywords = set()
+    for iod_name in iod_names:
+        for module in iod_module_map[iod_name]:
+            for attr in module_attribute_map[module['key']]:
+                if len(attr['path']) == 0:
+                    keywords.add(attr['keyword'])
+
+    return keywords
+
+
 @dataclass
 class _AttributeConfig:
     """Configuration for how to copy an attribute to the converted instance.
@@ -340,6 +443,9 @@ class _LegacyConversionRunner:
         require_volume: bool = False,
         include_dimension_index: bool | None = None,
         include_enhanced_groups: bool = True,
+        harmonization_rules: Sequence[HarmonizationRule] | None = None,
+        disabled_harmonization_rules: Sequence[str] | None = None,
+        use_default_harmonization_rules: bool = True,
         strict: bool = False,
         skip_private_attributes: bool = False,
         workers: int | Executor = 0,
@@ -406,6 +512,12 @@ class _LegacyConversionRunner:
             do not belong in them are placed into the
             UnassignedSharedConvertedAttributesSequence or
             UnassignedPerFrameConvertedAttributesSequence.
+        harmonization_rules: Sequence[highdicom.legacy.HarmonizationRule] | None, optional
+            Additional harmonization rules to apply, after the default rules.
+        disabled_harmonization_rules: Sequence[str] | None, optional
+            Names of harmonization rules (default or additional) to disable.
+        use_default_harmonization_rules: bool, optional
+            Whether to apply highdicom's default harmonization rules.
         strict: bool, optional
             Whether to use strict requirements on the new converted dataset. If
             True and any attributes required to create a standard-compliant
@@ -419,7 +531,7 @@ class _LegacyConversionRunner:
             Number of worker processes (or executor object) to use for frame
             compression, if compression or transcoding is needed.
 
-        """
+        """  # noqa: E501
         self._destination = destination
         self._legacy_datasets = list(legacy_datasets)
         self._transfer_syntax_uid = transfer_syntax_uid
@@ -429,8 +541,29 @@ class _LegacyConversionRunner:
         self._use_extended_offset_table = use_extended_offset_table
         self._keyword_shared_dict: dict[str, bool] = {}
         self._unused_keywords: set[str] = set()
-        self._private_tag_shared_dict: dict[BaseTag, bool]
+        self._private_tag_shared_dict: dict[
+            tuple[str, BaseTag], tuple[BaseTag, bool]
+        ]
         self._dimension_index_values: list[list[int]] | None = None
+
+        modality = {
+            LegacyConvertedEnhancedPETImageStorage: "pet",
+            LegacyConvertedEnhancedCTImageStorage: "ct",
+            LegacyConvertedEnhancedMRImageStorage: "mr",
+        }[self._destination.SOPClassUID]
+
+        self._functional_group_rules: list[HarmonizationRule] = []
+        self._image_level_rules: list[HarmonizationRule] = []
+        self._resolve_harmonization_rules(
+            modality=modality,
+            include_enhanced_groups=include_enhanced_groups,
+            harmonization_rules=harmonization_rules,
+            disabled_harmonization_rules=disabled_harmonization_rules,
+            use_default_harmonization_rules=use_default_harmonization_rules,
+        )
+        # Functional group sequences that have been processed, used to add
+        # any further sequences that are only populated by rules
+        self._processed_sequences: set[str] = set()
 
         (self._keyword_shared_dict, self._private_tag_shared_dict) = (
             self._find_shared_and_perframe_attributes()
@@ -636,6 +769,25 @@ class _LegacyConversionRunner:
         ):
             self._add_module("contrast-bolus")
 
+        if include_enhanced_groups and (
+            self._destination.SOPClassUID ==
+            LegacyConvertedEnhancedMRImageStorage
+        ):
+            # The MR Pulse Sequence Module is not part of the Legacy
+            # Converted Enhanced MR Image IOD, but is part of the Enhanced
+            # MR Image IOD, so is included along with the other "enhanced"
+            # attributes
+            self._add_module(
+                "mr-pulse-sequence",
+                attribute_configs=[
+                    _AttributeConfig(
+                        "PulseSequenceName",
+                        src_kws=["PulseSequenceName", "SequenceName"],
+                    ),
+                    _AttributeConfig("MRAcquisitionType"),
+                ],
+            )
+
         self._destination.SharedFunctionalGroupsSequence = [Dataset()]
         self._destination.PerFrameFunctionalGroupsSequence = [
             Dataset() for _ in range(len(self._legacy_datasets))
@@ -812,6 +964,32 @@ class _LegacyConversionRunner:
                 self._pixel_value_transformation_custom_logic
             ),
         )
+        self._add_functional_group(
+            "CardiacSynchronizationSequence",
+            [
+                # It is an approximation to assume that the legacy trigger
+                # time (relative to the echo peak in MR, or the start of data
+                # acquisition in PET) corresponds to the frame reference
+                # datetime
+                _AttributeConfig(
+                    "NominalCardiacTriggerDelayTime",
+                    src_kws=["TriggerTime"],
+                ),
+            ],
+            optional_attributes=[
+                _AttributeConfig(
+                    "RRIntervalTimeNominal",
+                    src_kws=["NominalInterval"],
+                ),
+                _AttributeConfig("HeartRate"),
+                _AttributeConfig("LowRRValue"),
+                _AttributeConfig("HighRRValue"),
+                _AttributeConfig("IntervalsAcquired"),
+                _AttributeConfig("IntervalsRejected"),
+            ],
+            custom_logic_callback=self._cardiac_synchronization_custom_logic,
+            required=False,
+        )
 
         if self._destination.SOPClassUID in (
             LegacyConvertedEnhancedCTImageStorage,
@@ -941,8 +1119,10 @@ class _LegacyConversionRunner:
                         _AttributeConfig("PercentSampling"),
                         _AttributeConfig("PercentPhaseFieldOfView"),
                         _AttributeConfig("InPlanePhaseEncodingDirection"),
+                        _AttributeConfig("AcquisitionMatrix", defer_copy=True),
                     ],
                     required=False,
+                    custom_logic_callback=self._mr_fov_geometry_custom_logic,
                 )
                 self._add_functional_group(
                     "MRAveragesSequence",
@@ -963,19 +1143,55 @@ class _LegacyConversionRunner:
                         _AttributeConfig("RepetitionTime"),
                         _AttributeConfig("EchoTrainLength"),
                         _AttributeConfig("FlipAngle"),
+                        _AttributeConfig("GradientOutput", src_kws=["dBdt"]),
+                        _AttributeConfig("SAR", defer_copy=True),
                     ],
+                    custom_logic_callback=self._mr_timing_custom_logic,
                     required=False,
                 )
                 self._add_functional_group(
                     "MRImagingModifierSequence",
                     [],
-                    optional_attributes=[_AttributeConfig("PixelBandwidth")],
+                    optional_attributes=[
+                        _AttributeConfig("PixelBandwidth"),
+                        # It is an approximation to assume that the
+                        # transmitter frequency is the imaging frequency
+                        _AttributeConfig(
+                            "TransmitterFrequency",
+                            src_kws=[
+                                "TransmitterFrequency",
+                                "ImagingFrequency",
+                            ],
+                        ),
+                    ],
                     required=False,
                 )
                 self._add_functional_group(
                     "MRReceiveCoilSequence",
                     [],
                     optional_attributes=[_AttributeConfig("ReceiveCoilName")],
+                    required=False,
+                )
+                self._add_functional_group(
+                    "MREchoSequence",
+                    [],
+                    optional_attributes=[
+                        _AttributeConfig(
+                            "EffectiveEchoTime",
+                            src_kws=["EffectiveEchoTime", "EchoTime"],
+                        ),
+                    ],
+                    required=False,
+                )
+                self._add_functional_group(
+                    "MRModifierSequence",
+                    [],
+                    optional_attributes=[
+                        _AttributeConfig(
+                            "InversionTimes",
+                            src_kws=["InversionTimes", "InversionTime"],
+                        ),
+                    ],
                     required=False,
                 )
 
@@ -1007,6 +1223,11 @@ class _LegacyConversionRunner:
             "RealWorldValueMappingSequence"
         )
 
+        # Functional groups that are only populated by harmonization rules,
+        # and image-level harmonization rules
+        self._add_harmonization_only_functional_groups()
+        self._apply_image_level_harmonization_rules()
+
         # Miscellaneous other tasks
         self._add_series_description()
         self._add_dimension_index_values()
@@ -1016,9 +1237,242 @@ class _LegacyConversionRunner:
         self._add_unassigned_attributes()
         self._copy_pixel_data()
 
+    def _resolve_harmonization_rules(
+        self,
+        modality: str,
+        include_enhanced_groups: bool,
+        harmonization_rules: Sequence[HarmonizationRule] | None,
+        disabled_harmonization_rules: Sequence[str] | None,
+        use_default_harmonization_rules: bool,
+    ) -> None:
+        """Determine which harmonization rules to apply.
+
+        Default rules are followed by the user-provided rules, so that
+        user-provided rules take precedence where both set the same attribute.
+
+        Parameters
+        ----------
+        modality: str
+            Modality in the form used in module names ("ct", "mr" or "pet").
+        include_enhanced_groups: bool
+            Whether attributes of the Enhanced IOD may be included.
+        harmonization_rules: Sequence[highdicom.legacy.HarmonizationRule] | None
+            Additional user-provided rules.
+        disabled_harmonization_rules: Sequence[str] | None
+            Names of rules to disable.
+        use_default_harmonization_rules: bool
+            Whether to use the default rules.
+
+        """  # noqa: E501
+        dicom_modality = {"ct": "CT", "mr": "MR", "pet": "PT"}[modality]
+        default_rules = get_default_harmonization_rules(dicom_modality)
+        user_rules = list(harmonization_rules or [])
+        disabled = set(disabled_harmonization_rules or [])
+
+        for rule in user_rules:
+            if not isinstance(rule, HarmonizationRule):
+                raise TypeError(
+                    "Items of 'harmonization_rules' must be of type "
+                    "highdicom.legacy.HarmonizationRule."
+                )
+
+        # Names must be unique across all rules in use (including disabled
+        # default rules), so that each disabled name refers to a single rule
+        if not use_default_harmonization_rules:
+            default_rules = []
+        names = {r.name for r in default_rules}
+        for rule in user_rules:
+            if rule.name in names:
+                raise ValueError(
+                    f"Harmonization rule name '{rule.name}' is used by more "
+                    "than one rule. To replace a default rule, disable it "
+                    "using the 'disabled_harmonization_rules' parameter and "
+                    "give the replacement rule a different name."
+                )
+            names.add(rule.name)
+
+        # Disabling a default rule when default rules are not used is not
+        # a mistake, so only warn for names that match no rule at all
+        known_names = names | {
+            r.name for r in get_default_harmonization_rules(dicom_modality)
+        }
+        for name in sorted(disabled - known_names):
+            logger.warning(
+                f"Disabled harmonization rule '{name}' does not match the "
+                "name of any harmonization rule and will be ignored."
+            )
+
+        default_rules = [r for r in default_rules if r.name not in disabled]
+        user_rules = [r for r in user_rules if r.name not in disabled]
+
+        allowed_func_groups = _get_allowed_functional_groups(
+            modality,
+            include_enhanced_groups=include_enhanced_groups,
+        )
+        allowed_image_level_keywords = _get_allowed_image_level_keywords(
+            modality,
+            self._destination.SOPClassUID,
+            include_enhanced_groups=include_enhanced_groups,
+        )
+
+        for rules, is_default in [(default_rules, True), (user_rules, False)]:
+            for rule in rules:
+                if rule.destination_sequence_keyword is None:
+                    allowed = (
+                        rule.destination_keyword in
+                        allowed_image_level_keywords
+                    )
+                    destination = rule.destination_keyword
+                else:
+                    allowed = (
+                        rule.destination_sequence_keyword in
+                        allowed_func_groups
+                    )
+                    destination = rule.destination_sequence_keyword
+
+                if not allowed:
+                    if is_default:
+                        # Expected, e.g. if the rule populates an attribute
+                        # that is only part of the Enhanced IOD
+                        logger.debug(
+                            f"Skipping harmonization rule '{rule.name}' "
+                            f"because '{destination}' is not permitted in "
+                            "the converted image."
+                        )
+                        continue
+                    raise ValueError(
+                        f"Harmonization rule '{rule.name}' uses a "
+                        f"destination that is not permitted in the "
+                        f"converted image: '{destination}'."
+                    )
+
+                if rule.destination_sequence_keyword is None:
+                    self._image_level_rules.append(rule)
+                else:
+                    self._functional_group_rules.append(rule)
+
+    def _evaluate_harmonization_rule(
+        self,
+        rule: HarmonizationRule,
+        source: Dataset,
+    ) -> Any:
+        """Evaluate a harmonization rule for a single legacy dataset.
+
+        Parameters
+        ----------
+        rule: highdicom.legacy.HarmonizationRule
+            Rule to evaluate.
+        source: pydicom.Dataset
+            Legacy dataset.
+
+        Returns
+        -------
+        Any:
+            Value for the destination attribute, or None if the rule does not
+            apply to this dataset (because any source attribute is absent or
+            empty, or because the mapping returned None).
+
+        """
+        params = []
+        for t in rule.source_tags:
+            if t.is_private:
+                if self._skip_private_attributes:
+                    return None
+                # Find the location of the private block in this dataset,
+                # since it may differ between datasets
+                try:
+                    block = source.private_block(
+                        t.group,
+                        cast(str, rule.private_creator_name),
+                    )
+                except KeyError:
+                    return None
+                location_tag = block.get_tag(t.element & 0xFF)
+            else:
+                location_tag = t
+
+            # Treat empty values as absent
+            if location_tag not in source or source[location_tag].is_empty:
+                return None
+            params.append(source[location_tag].value)
+
+        if rule.mapping is None:
+            return params[0]
+        return rule.mapping(*params)
+
+    @staticmethod
+    def _set_harmonized_value(
+        destination: Dataset,
+        rule: HarmonizationRule,
+        value: Any,
+    ) -> None:
+        """Set the result of a harmonization rule in a dataset.
+
+        Parameters
+        ----------
+        destination: pydicom.Dataset
+            Dataset in which to set the value.
+        rule: highdicom.legacy.HarmonizationRule
+            Rule that produced the value.
+        value: Any
+            Value to set.
+
+        """
+        kw = rule.destination_keyword
+        if kw in destination and destination[kw].value != value:
+            logger.debug(
+                f"Harmonization rule '{rule.name}' overwrites the existing "
+                f"value of '{kw}'."
+            )
+        setattr(destination, kw, value)
+
+    def _add_harmonization_only_functional_groups(self) -> None:
+        """Add functional groups only populated by harmonization rules.
+
+        These are functional groups that are the destination of a
+        harmonization rule but are not otherwise populated during conversion.
+
+        """
+        sequence_names = []
+        for rule in self._functional_group_rules:
+            seq = cast(str, rule.destination_sequence_keyword)
+            if seq not in self._processed_sequences and seq not in (
+                sequence_names
+            ):
+                sequence_names.append(seq)
+
+        for seq in sequence_names:
+            self._add_functional_group(seq, [], required=False)
+
+    def _apply_image_level_harmonization_rules(self) -> None:
+        """Apply harmonization rules whose destination is the top level.
+
+        Since these attributes apply to the entire image, a value is only set
+        if the rule produces the same value for every legacy dataset.
+
+        """
+        for rule in self._image_level_rules:
+            values = [
+                self._evaluate_harmonization_rule(rule, ds)
+                for ds in self._legacy_datasets
+            ]
+            if values[0] is None:
+                continue
+            if any(v != values[0] for v in values[1:]):
+                logger.debug(
+                    f"Harmonization rule '{rule.name}' is not applied "
+                    "because it does not produce the same value for all "
+                    "legacy datasets."
+                )
+                continue
+            self._set_harmonized_value(self._destination, rule, values[0])
+
     def _find_shared_and_perframe_attributes(
         self,
-    ) -> tuple[dict[str, bool], dict[BaseTag, bool]]:
+    ) -> tuple[
+        dict[str, bool],
+        dict[tuple[str, BaseTag], tuple[BaseTag, bool]]
+    ]:
         """Find attributes present in any dataset and whether they are shared.
 
         Returns
@@ -1028,55 +1482,60 @@ class _LegacyConversionRunner:
             any dataset. The corresponding value is a boolean that indicates
             whether that tag is consistent (in presence and value) across all
             datasets.
-        private_tag_shared_dict: dict[pydicom.tag.BaseTag, bool]
-            Dictionary whose keys include all (standard) keywords present in
-            any dataset. The corresponding value is a boolean that indicates
-            whether that tag is consistent (in presence and value) across all
-            datasets.
+        private_tag_shared_dict: dict[tuple[str, pydicom.BaseTag], tuple[pydicom.BaseTag, bool]]
+            Dictionary whose keys are "normalized" private tag present in any
+            dataset. The normalized tag consists of a tuple containing the
+            private creator str and a bitmasked version of the tag that removes
+            the bits indicating the specific location the tag was placed in
+            this dataset. This combination should be consistent across datasets
+            even if conflicting sets of private tags led to some tags being
+            moved to higher tags.
 
-        """
-        all_keywords_present = set()
-        all_private_tags_present = set()
+            The corresponding value is a tuple containing the original
+            (unnormalized) tag and boolean that indicates whether that tag is
+            consistent (in presence, value and location) across all datasets.
+
+        """  # noqa: E501
+        standard_values_by_keyword: dict[str, list[Any]] = defaultdict(list)
+        private_values_by_creator_tag: dict[
+            tuple[str, BaseTag, BaseTag], list[Any]
+        ] = defaultdict(list)
         for ds in self._legacy_datasets:
-            for t in ds.keys():
+            for e in ds:
                 if (
-                    not _istag_file_meta_information_group(t) and not
-                    _istag_repeating_group(t) and not
-                    _istag_group_length(t)
+                    not _istag_file_meta_information_group(e.tag) and not
+                    _istag_repeating_group(e.tag) and not
+                    _istag_group_length(e.tag) and
+                    e.tag != 0x7FE0_0010  # PixelData
                 ):
-                    if t.is_private and not self._skip_private_attributes:
-                        if not t.is_private_creator:
-                            all_private_tags_present.add(t)
+                    if e.tag.is_private and not self._skip_private_attributes:
+                        if not e.tag.is_private_creator:
+                            private_values_by_creator_tag[
+                                (*_normalize_private_tag(e.tag, ds), e.tag)
+                            ].append(e.value)
                     else:
-                        all_keywords_present.add(keyword_for_tag(t))
+                        kw = keyword_for_tag(e.tag)
+                        standard_values_by_keyword[kw].append(e.value)
 
-        keyword_shared_dict: dict[str, bool] = {}
+        keyword_shared_dict = {
+            kw: (
+                len(values) == len(self._legacy_datasets) and
+                all(v == values[0] for v in values)
+            )
+            for kw, values in standard_values_by_keyword.items()
+        }
 
-        for kw in all_keywords_present:
-            present_in_all = all(kw in ds for ds in self._legacy_datasets)
-
-            same_value_in_all = False
-            if present_in_all:
-                ref_val = getattr(self._legacy_datasets[0], kw)
-                same_value_in_all = all(
-                    getattr(ds, kw) == ref_val for ds in self._legacy_datasets
+        private_tag_shared_dict = {
+            (c, n): (
+                t,
+                (
+                    len(vals) >= 1 and
+                    len(vals) == len(self._legacy_datasets) and
+                    all(v == vals[0] for v in vals)
                 )
-
-            keyword_shared_dict[kw] = present_in_all and same_value_in_all
-
-        private_tag_shared_dict: dict[BaseTag, bool] = {}
-
-        for t in all_private_tags_present:
-            present_in_all = all(t in ds for ds in self._legacy_datasets)
-
-            same_value_in_all = False
-            if present_in_all:
-                ref_val = self._legacy_datasets[0][t].value
-                same_value_in_all = all(
-                    ds[t].value == ref_val for ds in self._legacy_datasets
-                )
-
-            private_tag_shared_dict[t] = present_in_all and same_value_in_all
+            )
+            for (c, n, t), vals in private_values_by_creator_tag.items()
+        }
 
         return keyword_shared_dict, private_tag_shared_dict
 
@@ -1438,6 +1897,9 @@ class _LegacyConversionRunner:
                 for src_kw in src_kws:
                     if src_kw in self._keyword_shared_dict:
                         if self._keyword_shared_dict[src_kw]:
+                            if ref_dataset[src_kw].is_empty:
+                                # Treat empty values as absent
+                                continue
                             yield (
                                 dest_kw,
                                 info["type"],
@@ -1560,7 +2022,9 @@ class _LegacyConversionRunner:
         destination: Dataset,
         sequence_name: str,
         attribute_configs: list[_AttributeConfig],
+        harmonization_rules: list[HarmonizationRule] | None = None,
         custom_logic_callback: Callable[[Dataset, Dataset], None] | None = None,
+        omit_if_empty: bool = False,
     ) -> None:
         """
         Parameters
@@ -1573,10 +2037,17 @@ class _LegacyConversionRunner:
             Name of the sequence where the functional group will be placed.
         attribute_configs: list[highdicom.legacy.sop._AttributeConfig]
             Configurations for each attribute to place into the sequence.
+        harmonization_rules: list[highdicom.legacy.HarmonizationRule] | None, optional
+            Harmonization rules with attributes in this functional group,
+            applied in order after the attributes are copied.
         custom_logic_callback: Callable[[pydicom.Dataset, pydicom.Dataset], None] | None
             Callback implementing custom logic to call after the other parameters
             have been copied. Takes the source and destination datasets as input
             parameters and has no return value.
+        omit_if_empty: bool
+            If True, the sequence is not added to the destination if no
+            attributes end up in the item (e.g. because the custom logic
+            rejected all values).
 
         """  # noqa: E501
         item = Dataset()
@@ -1586,7 +2057,8 @@ class _LegacyConversionRunner:
                 continue
 
             for src_kw in a_cfg.get_source_keywords():
-                if src_kw in source:
+                # Treat empty values as absent
+                if src_kw in source and not source[src_kw].is_empty:
                     setattr(
                         item,
                         a_cfg.dest_kw,
@@ -1600,8 +2072,16 @@ class _LegacyConversionRunner:
                 if a_cfg.default_val is not None:
                     setattr(item, a_cfg.dest_kw, a_cfg.default_val)
 
+        for rule in (harmonization_rules or []):
+            out = self._evaluate_harmonization_rule(rule, source)
+            if out is not None:
+                self._set_harmonized_value(item, rule, out)
+
         if custom_logic_callback is not None:
             custom_logic_callback(source, item)
+
+        if omit_if_empty and len(item) == 0:
+            return
 
         setattr(destination, sequence_name, [item])
 
@@ -1644,13 +2124,15 @@ class _LegacyConversionRunner:
             groups.
 
         """  # noqa: E501
+        self._processed_sequences.add(sequence_name)
+
         if optional_attributes is None:
             optional_attributes = []
 
         # If any attribute is per-frame, the whole functional group is
         # per-frame
         any_attr_is_per_frame = False
-        any_attr_exists = False
+        any_attr_has_source = False
         all_required_attrs_exist = True
         for configs, required_attr in zip(
             [required_attributes, optional_attributes], [True, False]
@@ -1658,13 +2140,13 @@ class _LegacyConversionRunner:
             for a_cfg in configs:
                 for kw in a_cfg.get_source_keywords():
                     if kw in self._keyword_shared_dict:
-                        any_attr_exists = True
+                        any_attr_has_source = True
                         if not self._keyword_shared_dict[kw]:
                             any_attr_is_per_frame = True
                         break
                 else:
                     if a_cfg.default_val is not None:
-                        any_attr_exists = True
+                        any_attr_has_source = True
                     elif required_attr:
                         all_required_attrs_exist = False
                         if required:
@@ -1685,7 +2167,35 @@ class _LegacyConversionRunner:
                                 )
                                 logger.warning(msg)
 
-        if not required and not all_required_attrs_exist:
+        harmonization_rules = []
+        for rule in self._functional_group_rules:
+            if rule.destination_sequence_keyword != sequence_name:
+                continue
+
+            all_harmonization_sources_exist = True
+            any_harmonization_source_is_per_frame = False
+            for t in rule.source_tags:
+                if t.is_private:
+                    tup = (cast(str, rule.private_creator_name), t)
+                    if tup in self._private_tag_shared_dict:
+                        if not self._private_tag_shared_dict[tup][1]:
+                            any_harmonization_source_is_per_frame = True
+                    else:
+                        all_harmonization_sources_exist = False
+                else:
+                    kw = keyword_for_tag(t)
+                    if kw in self._keyword_shared_dict:
+                        if not self._keyword_shared_dict[kw]:
+                            any_harmonization_source_is_per_frame = True
+                    else:
+                        all_harmonization_sources_exist = False
+
+            if all_harmonization_sources_exist:
+                any_attr_has_source = True
+                any_attr_is_per_frame |= any_harmonization_source_is_per_frame
+                harmonization_rules.append(rule)
+
+        if self._strict and not required and not all_required_attrs_exist:
             # Do not include this functional group. Nothing more to do
             return
 
@@ -1704,8 +2214,10 @@ class _LegacyConversionRunner:
                     sequence_name=sequence_name,
                     attribute_configs=attribute_configs,
                     custom_logic_callback=custom_logic_callback,
+                    harmonization_rules=harmonization_rules,
+                    omit_if_empty=not required,
                 )
-        elif any_attr_exists or required:
+        elif any_attr_has_source or required:
             # Use the shared functional groups
             self._copy_to_functional_group(
                 source=self._legacy_datasets[0],
@@ -1713,6 +2225,8 @@ class _LegacyConversionRunner:
                 sequence_name=sequence_name,
                 attribute_configs=attribute_configs,
                 custom_logic_callback=custom_logic_callback,
+                harmonization_rules=harmonization_rules,
+                omit_if_empty=not required,
             )
 
         # Else nothing to copy
@@ -2048,12 +2562,45 @@ class _LegacyConversionRunner:
                     source.TriggerTime is not None and
                     "FrameReferenceDateTime" not in source
                 ):
-                    trigger_time_in_millisecond = int(source.TriggerTime)
+                    trigger_time_in_millisecond = float(source.TriggerTime)
                     if trigger_time_in_millisecond > 0:
-                        t_delta = timedelta(trigger_time_in_millisecond)
+                        t_delta = timedelta(
+                            milliseconds=trigger_time_in_millisecond
+                        )
                         fa_dt += t_delta
 
             destination.FrameAcquisitionDateTime = fa_dt
+
+    def _cardiac_synchronization_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the CardiacSynchronizationSequence.
+
+        This calculates the Nominal Percentage of Cardiac Phase (0020,9241),
+        which is defined as the nominal time relative to the preceding R peak
+        divided by the nominal R-R interval multiplied by 100.
+
+        Parameters
+        ----------
+        source: pydicom.Dataset
+            Dataset to copy from.
+        destination: pydicom.Dataset
+            Dataset to copy to.
+
+        """
+        if (
+            "NominalCardiacTriggerDelayTime" in destination and
+            "RRIntervalTimeNominal" in destination
+        ):
+            rr_interval = float(destination.RRIntervalTimeNominal)
+            if rr_interval != 0.0:
+                destination.NominalPercentageOfCardiacPhase = (
+                    100.0 *
+                    float(destination.NominalCardiacTriggerDelayTime) /
+                    rr_interval
+                )
 
     def _ct_exposure_custom_logic(
         self,
@@ -2078,6 +2625,119 @@ class _LegacyConversionRunner:
         ):
             destination.ExposureInmAs = source.ExposureInuAs / 1000.0
             self._mark_keyword_used("ExposureInuAs")
+
+    def _mr_fov_geometry_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the MRFOVGeometrySequence.
+
+        This is needed to handle decomposing the acquisition matrix into
+        individual attributes.
+
+        The legacy Acquisition Matrix (0018,1310) has four values:
+        frequency rows, frequency columns, phase rows, phase columns. For a
+        Cartesian acquisition exactly one of each pair is non-zero. The
+        non-zero frequency value becomes MR Acquisition Frequency Encoding
+        Steps (0018,9058) and the non-zero phase value becomes MR Acquisition
+        Phase Encoding Steps in Plane (0018,9231).
+
+        Number of Phase Encoding Steps (0018,0089) is deliberately not used:
+        in practice its meaning is vendor-dependent (it may exceed the phase
+        dimension of the acquisition matrix, or be reduced by parallel
+        imaging), whereas the phase dimension of the acquisition matrix is
+        consistently the size of the acquired data. Similarly, Percent
+        Sampling (0018,0093) is not cross-checked, since vendors define it
+        inconsistently.
+
+        MR Acquisition Phase Encoding Steps out of Plane (0018,9232) is not
+        set, since there is no standard legacy attribute from which it can be
+        reliably determined.
+
+        Parameters
+        ----------
+        source: pydicom.Dataset
+            Dataset to copy from.
+        destination: pydicom.Dataset
+            Dataset to copy to.
+
+        """
+        if "AcquisitionMatrix" not in source:
+            return
+
+        matrix = source.AcquisitionMatrix
+        if matrix is None or len(matrix) != 4:
+            logger.warning(
+                "Ignoring AcquisitionMatrix with unexpected number of "
+                "values."
+            )
+            return
+
+        freq_rows, freq_cols, phase_rows, phase_cols = (
+            int(v) for v in matrix
+        )
+
+        # Exactly one value in each pair should be non-zero. Anything else
+        # (all zeros, as for non-Cartesian trajectories, or both non-zero)
+        # cannot be interpreted unambiguously
+        if (freq_rows != 0) == (freq_cols != 0):
+            logger.warning(
+                "Cannot determine frequency encoding steps from "
+                f"AcquisitionMatrix {list(matrix)}."
+            )
+            return
+        if (phase_rows != 0) == (phase_cols != 0):
+            logger.warning(
+                "Cannot determine phase encoding steps from "
+                f"AcquisitionMatrix {list(matrix)}."
+            )
+            return
+
+        # Check consistency with the in-plane phase encoding direction. If the
+        # phase direction is ROW, the phase value is in the "phase rows" slot
+        phase_dir = source.get("InPlanePhaseEncodingDirection")
+        phase_from_rows = phase_rows != 0
+        if phase_dir is not None and (
+            (phase_dir == "ROW") != phase_from_rows
+        ):
+            logger.warning(
+                f"AcquisitionMatrix {list(matrix)} is inconsistent with "
+                f"InPlanePhaseEncodingDirection '{phase_dir}'."
+            )
+            return
+
+        destination.MRAcquisitionFrequencyEncodingSteps = (
+            freq_rows or freq_cols
+        )
+        destination.MRAcquisitionPhaseEncodingStepsInPlane = (
+            phase_rows or phase_cols
+        )
+        self._mark_keyword_used("AcquisitionMatrix")
+
+    def _mr_timing_custom_logic(
+        self,
+        source: Dataset,
+        destination: Dataset,
+    ) -> None:
+        """Custom logic for the MRTimingAndRelatedParametersSequence.
+
+        """
+        # Gradient output being set in the destination implies that it was
+        # copied from the dBdt legacy attribute, meaning that
+        # GradientOutputType can be set accordingly
+        if "GradientOutput" in destination:
+            destination.GradientOutputType = "DB_DT"
+
+        if "SAR" in source and not source["SAR"].is_empty:
+            # Specific Absorption Rate is placed in a sub-sequence
+            # Definition is IEC_WHOLE_BODY since that is stated in the
+            # definition of the legacy SAR attribute
+            sar_item = Dataset()
+            sar_item.SpecificAbsorptionRateDefinition = "IEC_WHOLE_BODY"
+            sar_item.SpecificAbsorptionRateValue = source.SAR
+            destination.SpecificAbsorptionRateSequence = [sar_item]
+            self._mark_keyword_used("SAR")
 
     def _add_series_description(self) -> None:
         """Add a default series description."""
@@ -2147,6 +2807,9 @@ class _LegacyConversionRunner:
         if keyword in self._keyword_shared_dict:
             if self._keyword_shared_dict[keyword]:
                 # References are shared
+                if self._legacy_datasets[0][keyword].is_empty:
+                    # Treat empty values as absent
+                    return
                 setattr(
                     self._destination.SharedFunctionalGroupsSequence[0],
                     keyword,
@@ -2158,7 +2821,8 @@ class _LegacyConversionRunner:
                     self._legacy_datasets,
                     self._destination.PerFrameFunctionalGroupsSequence,
                 ):
-                    if keyword in src:
+                    # Treat empty values as absent
+                    if keyword in src and not src[keyword].is_empty:
                         setattr(
                             pffg,
                             keyword,
@@ -2201,7 +2865,7 @@ class _LegacyConversionRunner:
         if any(
             not self._keyword_shared_dict[kw] for kw in self._unused_keywords
         ) or any(
-            not shared for shared in self._private_tag_shared_dict.values()
+            not shared for (_, shared) in self._private_tag_shared_dict.values()
         ):
             for pffg in self._destination.PerFrameFunctionalGroupsSequence:
                 pffg.UnassignedPerFrameConvertedAttributesSequence = [Dataset()]
@@ -2230,7 +2894,7 @@ class _LegacyConversionRunner:
                         )
 
         # Private tags (these will all be unused at this stage)
-        for t, shared in self._private_tag_shared_dict.items():
+        for (t, shared) in self._private_tag_shared_dict.values():
             if shared:
                 self._copy_private_attribute(
                     t,
@@ -2747,6 +3411,9 @@ class _CommonLegacyConvertedEnhancedImage(Image):
         skip_private_attributes: bool = False,
         include_dimension_index: bool | None = None,
         include_enhanced_groups: bool = True,
+        harmonization_rules: Sequence[HarmonizationRule] | None = None,
+        disabled_harmonization_rules: Sequence[str] | None = None,
+        use_default_harmonization_rules: bool = True,
         contributing_equipment: Sequence[ContributingEquipment] | None = None,
         use_extended_offset_table: bool = False,
         workers: int | Executor = 0,
@@ -2831,6 +3498,22 @@ class _CommonLegacyConvertedEnhancedImage(Image):
             do not belong in them are placed into the
             UnassignedSharedConvertedAttributesSequence or
             UnassignedPerFrameConvertedAttributesSequence.
+        harmonization_rules: Sequence[highdicom.legacy.HarmonizationRule] | None, optional
+            Additional harmonization rules to apply when deriving attributes of
+            the converted image from attributes (including private attributes)
+            of the legacy images. These are applied after the default rules,
+            and therefore take precedence if both set the same attribute. Rule
+            names must not clash with the names of enabled default rules. See
+            :func:`highdicom.legacy.get_default_harmonization_rules` for the
+            default rules.
+        disabled_harmonization_rules: Sequence[str] | None, optional
+            Names of harmonization rules (default or additional) that should
+            not be applied. A warning is logged for any name that does not
+            match a rule.
+        use_default_harmonization_rules: bool, optional
+            Whether to apply the default harmonization rules included with
+            highdicom. If ``False``, only rules passed in
+            ``harmonization_rules`` are applied.
         contributing_equipment: Sequence[highdicom.ContributingEquipment] | None, optional
             Additional equipment that has contributed to the acquisition,
             creation or modification of this instance.
@@ -2935,6 +3618,9 @@ class _CommonLegacyConvertedEnhancedImage(Image):
             transfer_syntax_uid=transfer_syntax_uid,
             include_dimension_index=include_dimension_index,
             include_enhanced_groups=include_enhanced_groups,
+            harmonization_rules=harmonization_rules,
+            disabled_harmonization_rules=disabled_harmonization_rules,
+            use_default_harmonization_rules=use_default_harmonization_rules,
             strict=strict,
             skip_private_attributes=skip_private_attributes,
             use_extended_offset_table=use_extended_offset_table,
