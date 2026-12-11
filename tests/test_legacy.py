@@ -1,5 +1,6 @@
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
+from dataclasses import dataclass
 from io import BytesIO
 from datetime import datetime, timedelta
 import enum
@@ -26,20 +27,25 @@ from pydicom.uid import (
     RLELossless,
     EnhancedMRImageStorage,
 )
+from pydicom.tag import Tag
 from pydicom.valuerep import DA, DSfloat, DT, TM
 from highdicom.image import Image
 from highdicom.legacy import (
+    HarmonizationRule,
     LegacyConvertedEnhancedCTImage,
     LegacyConvertedEnhancedMRImage,
     LegacyConvertedEnhancedPETImage,
+    get_default_harmonization_rules,
     lceread,
 )
 from highdicom import UID
-from highdicom.legacy._vendors import (
-    VENDOR_CONFIGS,
-    VendorConfig,
+from highdicom.legacy._vendors_mr import (
+    MR_DEFAULT_CONFIG,
+    MR_VENDOR_CONFIGS,
+    MRVendorConfig,
     combine_vendor_configs,
 )
+from highdicom.legacy._vendors_mr.base import _BaseVendorConfig
 
 import pytest
 
@@ -3118,52 +3124,6 @@ def test_empty_gradient_output_and_sar(keyword: str):
         assert 'SpecificAbsorptionRateSequence' not in item
 
 
-def test_vendor_configs_combined():
-    combined = combine_vendor_configs(VENDOR_CONFIGS)
-
-    # Values from multiple vendors are all present
-    modifier_map = combined.scan_options_mr_modifier_map
-    assert modifier_map['SAT_GEMS'] == ('SpatialPresaturation', 'SLAB')
-    assert modifier_map['SAT1'] == ('SpatialPresaturation', 'SLAB')
-
-
-def test_combine_vendor_configs_identical_duplicates():
-    config_a = VendorConfig(
-        name='A',
-        scan_options_mr_modifier_map={'X': ('SpatialPresaturation', 'SLAB')},
-    )
-    config_b = VendorConfig(
-        name='B',
-        scan_options_mr_modifier_map={
-            'X': ('SpatialPresaturation', 'SLAB'),
-            'Y': ('SpatialPresaturation', 'SLAB'),
-        },
-        sequence_variant_mr_pulse_sequence_map={
-            'Z': ('SteadyStatePulseSequence', 'TIME_REVERSED'),
-        },
-    )
-
-    combined = combine_vendor_configs([config_a, config_b])
-
-    assert set(combined.scan_options_mr_modifier_map) == {'X', 'Y'}
-    assert set(combined.sequence_variant_mr_pulse_sequence_map) == {'Z'}
-    assert combined.scan_options_mr_pulse_sequence_map == {}
-
-
-def test_combine_vendor_configs_conflict():
-    config_a = VendorConfig(
-        name='A',
-        scan_options_mr_modifier_map={'X': ('SpatialPresaturation', 'SLAB')},
-    )
-    config_b = VendorConfig(
-        name='B',
-        scan_options_mr_modifier_map={'X': ('PartialFourier', 'YES')},
-    )
-
-    with pytest.raises(ValueError, match="'X'"):
-        combine_vendor_configs([config_a, config_b])
-
-
 def _get_cardiac_sync_item(converted: Dataset) -> Dataset | None:
     sfgs = converted.SharedFunctionalGroupsSequence[0]
     if 'CardiacSynchronizationSequence' not in sfgs:
@@ -3364,3 +3324,759 @@ def test_frame_acquisition_datetime_trigger_time(
             frame_content.FrameAcquisitionDateTime ==
             acquisition_datetime + expected_offset
         )
+
+
+def _make_rule(
+    name: str = 'my-rule',
+    destination_keyword: str = 'SpatialPresaturation',
+    destination_sequence_keyword: str | None = 'MRModifierSequence',
+    source_tags: list[Any] | None = None,
+    mapping: Any = None,
+) -> HarmonizationRule:
+    if source_tags is None:
+        source_tags = ['ScanOptions']
+    return HarmonizationRule(
+        name=name,
+        destination_keyword=destination_keyword,
+        destination_sequence_keyword=destination_sequence_keyword,
+        source_tags=source_tags,
+        mapping=mapping,
+    )
+
+
+def _convert_mr_with_rules(
+    attributes: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> Dataset:
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        for keyword, value in (attributes or {}).items():
+            setattr(ds, keyword, value)
+
+    return LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        **kwargs,
+    )
+
+
+def _get_modifier_item(converted: Dataset) -> Dataset | None:
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    if 'MRModifierSequence' not in sfgs:
+        return None
+    return sfgs.MRModifierSequence[0]
+
+
+def test_harmonization_rule_single_tag_without_mapping():
+    rule = HarmonizationRule(
+        'philips-etl',
+        'RFEchoTrainLength',
+        'MRTimingAndRelatedParametersSequence',
+        [Tag(0x2001, 0x1082)],
+        private_creator_name='Philips Imaging DD 001',
+    )
+
+    assert rule.name == 'philips-etl'
+    assert rule.mapping is None
+    assert rule.description is None
+    # Variable position bits of the private tag are masked
+    assert rule.source_tags == [Tag(0x2001, 0x0082)]
+
+
+def test_harmonization_rule_multiple_tags_without_mapping():
+    with pytest.raises(TypeError, match="'mapping' must be provided"):
+        HarmonizationRule(
+            'philips-etl',
+            'RFEchoTrainLength',
+            'MRTimingAndRelatedParametersSequence',
+            [Tag(0x2001, 0x1082), Tag(0x2001, 0x1013)],
+            private_creator_name='Philips Imaging DD 001',
+        )
+
+
+def test_harmonization_rule_multiple_tags_with_mapping():
+    rule = HarmonizationRule(
+        'philips-etl',
+        'RFEchoTrainLength',
+        'MRTimingAndRelatedParametersSequence',
+        [Tag(0x2001, 0x1082), Tag(0x2001, 0x1013)],
+        private_creator_name='Philips Imaging DD 001',
+        mapping=lambda etl, epi_factor: etl,
+        description='Test rule',
+    )
+
+    assert len(rule.source_tags) == 2
+    assert rule.description == 'Test rule'
+
+
+def test_harmonization_rule_keyword_source_tags():
+    rule = _make_rule(source_tags=['ScanOptions', Tag('SequenceVariant')],
+                      mapping=lambda a, b: None)
+
+    assert rule.source_tags == [Tag('ScanOptions'), Tag('SequenceVariant')]
+
+
+def test_harmonization_rule_invalid_source_keyword():
+    with pytest.raises(ValueError, match='not a valid DICOM keyword'):
+        _make_rule(source_tags=['NotAKeyword'])
+
+
+def test_harmonization_rule_private_tags_require_creator():
+    with pytest.raises(TypeError, match='private_creator_name'):
+        _make_rule(source_tags=[Tag(0x2001, 0x1082)])
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['a', 'rule1', 'ge-spatial-presaturation', '3d-rule'],
+)
+def test_harmonization_rule_valid_names(name: str):
+    assert _make_rule(name=name).name == name
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['', 'Rule', 'my_rule', 'my rule', '-rule', 'rule-', 'my--rule'],
+)
+def test_harmonization_rule_invalid_names(name: str):
+    with pytest.raises(ValueError, match='Invalid rule name'):
+        _make_rule(name=name)
+
+
+def test_harmonization_rule_invalid_destination_sequence():
+    with pytest.raises(ValueError, match='not a valid DICOM keyword'):
+        _make_rule(destination_sequence_keyword='NotASequence')
+
+
+def test_harmonization_rule_repr():
+    assert repr(_make_rule()) == (
+        "HarmonizationRule('my-rule' -> MRModifierSequence > "
+        "SpatialPresaturation)"
+    )
+    image_level = _make_rule(
+        destination_keyword='CoverageOfKSpace',
+        destination_sequence_keyword=None,
+    )
+    assert repr(image_level) == (
+        "HarmonizationRule('my-rule' -> CoverageOfKSpace)"
+    )
+
+
+def test_get_default_harmonization_rules():
+    rules = get_default_harmonization_rules('MR')
+
+    names = [r.name for r in rules]
+    assert len(names) == len(set(names))
+    for name in [
+        'partial-fourier',
+        'partial-fourier-direction',
+        'spatial-presaturation',
+        'ge-spatial-presaturation',
+        'siemens-spatial-presaturation',
+        'echo-pulse-sequence',
+    ]:
+        assert name in names
+    assert all(isinstance(r, HarmonizationRule) for r in rules)
+
+    # A copy is returned
+    rules.clear()
+    assert len(get_default_harmonization_rules('MR')) > 0
+
+
+@pytest.mark.parametrize('modality', ['CT', 'PT'])
+def test_get_default_harmonization_rules_other_modalities(modality: str):
+    assert get_default_harmonization_rules(modality) == []
+
+
+def test_get_default_harmonization_rules_invalid_modality():
+    with pytest.raises(ValueError, match='Unsupported modality'):
+        get_default_harmonization_rules('US')
+
+
+def test_mr_default_config():
+    assert type(MR_DEFAULT_CONFIG) is MRVendorConfig
+    assert len(MR_DEFAULT_CONFIG.harmonization_rules) == sum(
+        len(c.harmonization_rules) for c in MR_VENDOR_CONFIGS
+    )
+
+
+def test_combine_vendor_configs_duplicate_names():
+    config_a = MRVendorConfig(name='A', harmonization_rules=[_make_rule()])
+    config_b = MRVendorConfig(name='B', harmonization_rules=[_make_rule()])
+
+    with pytest.raises(ValueError, match="'my-rule'"):
+        combine_vendor_configs([config_a, config_b])
+
+
+def test_combine_vendor_configs_order():
+    config_a = MRVendorConfig(
+        name='A',
+        harmonization_rules=[_make_rule('rule-1'), _make_rule('rule-2')],
+    )
+    config_b = MRVendorConfig(
+        name='B',
+        harmonization_rules=[_make_rule('rule-3')],
+    )
+
+    combined = combine_vendor_configs([config_a, config_b], name='both')
+
+    assert type(combined) is MRVendorConfig
+    assert combined.name == 'both'
+    assert [r.name for r in combined.harmonization_rules] == [
+        'rule-1', 'rule-2', 'rule-3'
+    ]
+
+
+def test_combine_vendor_configs_empty():
+    with pytest.raises(ValueError, match='At least one'):
+        combine_vendor_configs([])
+
+
+def test_combine_vendor_configs_mixed_types():
+    @dataclass(frozen=True)
+    class OtherVendorConfig(_BaseVendorConfig):
+        pass
+
+    with pytest.raises(TypeError, match='same type'):
+        combine_vendor_configs(
+            [MRVendorConfig(name='A'), OtherVendorConfig(name='B')]
+        )
+
+
+def test_harmonization_private_tag_without_mapping():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        block = ds.private_block(
+            0x2001,
+            'Philips Imaging DD 001',
+            create=True,
+        )
+        block.add_new(0x82, 'IS', 96)
+
+    rule = HarmonizationRule(
+        'philips-etl',
+        'RFEchoTrainLength',
+        'MRTimingAndRelatedParametersSequence',
+        [Tag(0x2001, 0x1082)],
+        private_creator_name='Philips Imaging DD 001',
+    )
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        harmonization_rules=[rule],
+    )
+
+    item = _get_timing_item(converted)
+    assert item is not None
+    assert item.RFEchoTrainLength == 96
+
+
+def test_harmonization_private_tag_skip_private_attributes():
+    """Rules using private tags do not apply if private attributes are
+    skipped."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        block = ds.private_block(
+            0x2001,
+            'Philips Imaging DD 001',
+            create=True,
+        )
+        block.add_new(0x82, 'IS', 96)
+
+    rule = HarmonizationRule(
+        'philips-etl',
+        'RFEchoTrainLength',
+        'MRTimingAndRelatedParametersSequence',
+        [Tag(0x2001, 0x1082)],
+        private_creator_name='Philips Imaging DD 001',
+    )
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        skip_private_attributes=True,
+        harmonization_rules=[rule],
+    )
+
+    item = _get_timing_item(converted)
+    assert item is None or 'RFEchoTrainLength' not in item
+
+
+def test_user_rule_applied():
+    rule = _make_rule(
+        destination_keyword='MagnetizationTransfer',
+        mapping=lambda scan_options: 'OFF_RESONANCE',
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'OTHER'},
+        harmonization_rules=[rule],
+    )
+
+    item = _get_modifier_item(converted)
+    assert item.MagnetizationTransfer == 'OFF_RESONANCE'
+    # Source attribute is retained
+    assert 'ScanOptions' in _get_unassigned_shared_item(converted)
+
+
+def test_user_rule_takes_precedence_over_default():
+    rule = _make_rule(mapping=lambda scan_options: 'NONE')
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'SP'},
+        harmonization_rules=[rule],
+    )
+
+    item = _get_modifier_item(converted)
+    assert item.SpatialPresaturation == 'NONE'
+
+
+def test_user_rule_name_clash_with_default():
+    rule = _make_rule(name='spatial-presaturation')
+
+    with pytest.raises(ValueError, match='more than one rule'):
+        _convert_mr_with_rules(
+            {'ScanOptions': 'SP'},
+            harmonization_rules=[rule],
+        )
+
+
+def test_user_rule_name_clash_with_disabled_default():
+    rule = _make_rule(name='spatial-presaturation')
+
+    with pytest.raises(ValueError, match='more than one rule'):
+        _convert_mr_with_rules(
+            {'ScanOptions': 'SP'},
+            harmonization_rules=[rule],
+            disabled_harmonization_rules=['spatial-presaturation'],
+        )
+
+
+def test_user_rule_default_name_without_default_rules():
+    rule = _make_rule(
+        name='spatial-presaturation',
+        mapping=lambda scan_options: 'NONE',
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'SP'},
+        harmonization_rules=[rule],
+        use_default_harmonization_rules=False,
+    )
+
+    item = _get_modifier_item(converted)
+    assert item.SpatialPresaturation == 'NONE'
+
+
+def test_user_rule_replaces_disabled_default():
+    rule = _make_rule(
+        name='my-spatial-presaturation',
+        mapping=lambda scan_options: 'NONE',
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'SP'},
+        harmonization_rules=[rule],
+        disabled_harmonization_rules=['spatial-presaturation'],
+    )
+
+    item = _get_modifier_item(converted)
+    assert item.SpatialPresaturation == 'NONE'
+
+
+def test_user_rule_name_clash_between_user_rules():
+    with pytest.raises(ValueError, match='more than one rule'):
+        _convert_mr_with_rules(
+            {'ScanOptions': 'SP'},
+            harmonization_rules=[_make_rule(), _make_rule()],
+        )
+
+
+def test_user_rule_invalid_type():
+    with pytest.raises(TypeError, match='HarmonizationRule'):
+        _convert_mr_with_rules(harmonization_rules=['spatial-presaturation'])
+
+
+def test_disable_default_rule():
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': ['PFP', 'SP']},
+        disabled_harmonization_rules=['partial-fourier-direction'],
+    )
+
+    item = _get_modifier_item(converted)
+    assert item.PartialFourier == 'YES'
+    assert item.SpatialPresaturation == 'SLAB'
+    assert 'PartialFourierDirection' not in item
+
+
+def test_disable_user_rule():
+    rule = _make_rule(mapping=lambda scan_options: 'NONE')
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'OTHER'},
+        harmonization_rules=[rule],
+        disabled_harmonization_rules=['my-rule'],
+    )
+
+    assert _get_modifier_item(converted) is None
+
+
+def test_disable_unknown_rule_warns(caplog: pytest.LogCaptureFixture):
+    with caplog.at_level('WARNING', logger='highdicom.legacy.sop'):
+        converted = _convert_mr_with_rules(
+            {'ScanOptions': 'SP'},
+            disabled_harmonization_rules=['spatial-presaturaton'],
+        )
+
+    assert any(
+        "'spatial-presaturaton'" in r.getMessage() for r in caplog.records
+    )
+    item = _get_modifier_item(converted)
+    assert item.SpatialPresaturation == 'SLAB'
+
+
+def test_no_default_rules():
+    rule = _make_rule(
+        destination_keyword='MagnetizationTransfer',
+        mapping=lambda scan_options: 'OFF_RESONANCE',
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': ['PFP', 'SP', 'FS'], 'ScanningSequence': 'SE'},
+        harmonization_rules=[rule],
+        use_default_harmonization_rules=False,
+    )
+
+    item = _get_modifier_item(converted)
+    assert set(item.dir()) == {'MagnetizationTransfer'}
+    assert 'SpectrallySelectedSuppression' not in converted
+    assert 'EchoPulseSequence' not in converted
+
+
+def test_no_default_rules_disable_default_name_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+):
+    with caplog.at_level('WARNING', logger='highdicom.legacy.sop'):
+        _convert_mr_with_rules(
+            use_default_harmonization_rules=False,
+            disabled_harmonization_rules=['spatial-presaturation'],
+        )
+
+    assert not any(
+        'spatial-presaturation' in r.getMessage() for r in caplog.records
+    )
+
+
+def test_user_rule_not_permitted_without_enhanced_groups():
+    with pytest.raises(ValueError, match='not permitted'):
+        _convert_mr_with_rules(
+            {'ScanOptions': 'SP'},
+            harmonization_rules=[_make_rule()],
+            include_enhanced_groups=False,
+        )
+
+
+def test_user_image_level_rule_not_permitted():
+    rule = _make_rule(
+        destination_keyword='KVP',
+        destination_sequence_keyword=None,
+        mapping=lambda scan_options: 120,
+    )
+
+    with pytest.raises(ValueError, match='not permitted'):
+        _convert_mr_with_rules(harmonization_rules=[rule])
+
+
+def test_user_image_level_rule():
+    rule = _make_rule(
+        destination_keyword='CoverageOfKSpace',
+        destination_sequence_keyword=None,
+        source_tags=['SequenceVariant'],
+        mapping=lambda sequence_variant: 'FULL',
+    )
+    converted = _convert_mr_with_rules(
+        {'SequenceVariant': 'SK'},
+        harmonization_rules=[rule],
+    )
+
+    assert converted.CoverageOfKSpace == 'FULL'
+
+
+def test_user_image_level_rule_inconsistent_values():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, ['FULL', 'FULL', 'ELLIPSOIDAL']):
+        ds.SequenceName = value
+
+    rule = _make_rule(
+        destination_keyword='CoverageOfKSpace',
+        destination_sequence_keyword=None,
+        source_tags=['SequenceName'],
+    )
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        harmonization_rules=[rule],
+    )
+
+    assert 'CoverageOfKSpace' not in converted
+
+
+def test_user_rule_creates_functional_group():
+    """A rule may populate a functional group that is not otherwise created
+    during conversion."""
+    rule = _make_rule(
+        destination_keyword='DiffusionDirectionality',
+        destination_sequence_keyword='MRDiffusionSequence',
+        source_tags=['SequenceName'],
+        mapping=lambda name: 'ISOTROPIC' if 'b1000t' in name else None,
+    )
+    converted = _convert_mr_with_rules(
+        {'SequenceName': '*ep_b1000t'},
+        harmonization_rules=[rule],
+    )
+
+    sfgs = converted.SharedFunctionalGroupsSequence[0]
+    item = sfgs.MRDiffusionSequence[0]
+    assert item.DiffusionDirectionality == 'ISOTROPIC'
+
+
+def test_user_rule_creates_per_frame_functional_group():
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds, value in zip(legacy_datasets, ['*ep_b1000t', '*ep_b0', 'x']):
+        ds.SequenceName = value
+
+    rule = _make_rule(
+        destination_keyword='DiffusionDirectionality',
+        destination_sequence_keyword='MRDiffusionSequence',
+        source_tags=['SequenceName'],
+        mapping=lambda name: 'ISOTROPIC' if 'b1000t' in name else (
+            'NONE' if 'b0' in name else None
+        ),
+    )
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        harmonization_rules=[rule],
+    )
+
+    values = []
+    for pffg in converted.PerFrameFunctionalGroupsSequence:
+        if 'MRDiffusionSequence' in pffg:
+            values.append(pffg.MRDiffusionSequence[0].DiffusionDirectionality)
+        else:
+            values.append(None)
+    assert sorted(values, key=str) == sorted(
+        ['ISOTROPIC', 'NONE', None], key=str
+    )
+
+
+def test_rule_mapping_returning_none_sets_nothing():
+    rule = _make_rule(
+        destination_keyword='MagnetizationTransfer',
+        mapping=lambda scan_options: None,
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': 'OTHER'},
+        harmonization_rules=[rule],
+    )
+
+    assert _get_modifier_item(converted) is None
+
+
+def test_rule_empty_source_is_not_applied():
+    calls = []
+
+    def mapping(scan_options: Any) -> str:
+        calls.append(scan_options)
+        return 'OFF_RESONANCE'
+
+    rule = _make_rule(
+        destination_keyword='MagnetizationTransfer',
+        mapping=mapping,
+    )
+    converted = _convert_mr_with_rules(
+        {'ScanOptions': ''},
+        harmonization_rules=[rule],
+    )
+
+    assert calls == []
+    assert _get_modifier_item(converted) is None
+
+
+def _convert_mr_with_philips_private(
+    technique: str | None,
+    epi_factor: int | None = None,
+    echo_train_length: int | None = None,
+    **kwargs: Any,
+) -> Dataset:
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        block = ds.private_block(
+            0x2001,
+            'Philips Imaging DD 001',
+            create=True,
+        )
+        if technique is not None:
+            block.add_new(0x20, 'LO', technique)
+        if epi_factor is not None:
+            block.add_new(0x13, 'IS', epi_factor)
+        if echo_train_length is not None:
+            block.add_new(0x82, 'IS', echo_train_length)
+
+    return LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    'technique,epi_factor,echo_train_length,expected_rf,expected_gradient',
+    [
+        # Values based on real Philips data
+        ('DwiSE', 59, 59, 1, 59),
+        ('TSE', 1, 96, 96, 0),
+        ('T1TFE', 1, 80, 0, 1),
+        ('T1FFE', 1, 1, 0, 1),
+        ('SE', 1, 1, 1, 0),
+        ('TIR', 1, 20, 20, 0),
+        ('FFE', 1, 2, 0, 1),
+        ('B-FFE', 1, None, 0, 1),
+        ('B-TFE', 1, 190, 0, 1),
+        ('FEEPI', 15, None, 0, 15),
+        ('GraSE', 7, 70, None, 7),
+        # Multi-echo spin echo does not use the private echo train length
+        ('SE', 1, 2, 1, 0),
+        # Private echo train length may be absent
+        ('TSE', 1, None, None, 0),
+        ('T1TFE', 1, None, 0, 1),
+        # Unrecognized techniques are not mapped
+        ('SOMETHING', 3, 5, None, None),
+    ],
+)
+def test_philips_echo_train_lengths(
+    technique: str,
+    epi_factor: int,
+    echo_train_length: int | None,
+    expected_rf: int | None,
+    expected_gradient: int | None,
+):
+    converted = _convert_mr_with_philips_private(
+        technique, epi_factor, echo_train_length
+    )
+
+    item = _get_timing_item(converted)
+    if expected_rf is None and expected_gradient is None:
+        assert item is None or (
+            'RFEchoTrainLength' not in item and
+            'GradientEchoTrainLength' not in item
+        )
+        return
+    assert item is not None
+    if expected_rf is None:
+        assert 'RFEchoTrainLength' not in item
+    else:
+        assert item.RFEchoTrainLength == expected_rf
+    if expected_gradient is None:
+        assert 'GradientEchoTrainLength' not in item
+    else:
+        assert item.GradientEchoTrainLength == expected_gradient
+
+
+def test_philips_echo_train_lengths_no_technique():
+    converted = _convert_mr_with_philips_private(None, 59, 59)
+
+    item = _get_timing_item(converted)
+    assert item is None or (
+        'RFEchoTrainLength' not in item and
+        'GradientEchoTrainLength' not in item
+    )
+
+
+def test_philips_echo_train_lengths_disabled():
+    converted = _convert_mr_with_philips_private(
+        'DwiSE', 59, 59,
+        disabled_harmonization_rules=[
+            'philips-rf-echo-train-length',
+            'philips-gradient-echo-train-length',
+        ],
+    )
+
+    item = _get_timing_item(converted)
+    assert item is None or (
+        'RFEchoTrainLength' not in item and
+        'GradientEchoTrainLength' not in item
+    )
+
+
+def test_philips_echo_train_lengths_unknown_vr():
+    """Private attributes read as UN (bytes) are still interpreted."""
+    data_generator = DicomGenerator(3)
+    legacy_datasets = data_generator.generate_mixed_framesets(
+        Modality.MR, 1, True, True
+    )
+    for ds in legacy_datasets:
+        block = ds.private_block(
+            0x2001,
+            'Philips Imaging DD 001',
+            create=True,
+        )
+        block.add_new(0x20, 'UN', b'DwiSE ')
+        block.add_new(0x13, 'UN', b'63')
+
+    converted = LegacyConvertedEnhancedMRImage(
+        legacy_datasets,
+        series_instance_uid=UID(),
+        series_number=1,
+        sop_instance_uid=UID(),
+        instance_number=1,
+        strict=False,
+    )
+
+    item = _get_timing_item(converted)
+    assert item.RFEchoTrainLength == 1
+    assert item.GradientEchoTrainLength == 63
+
+
+def test_philips_echo_train_lengths_require_enhanced_groups():
+    converted = _convert_mr_with_philips_private(
+        'DwiSE', 59, 59, include_enhanced_groups=False,
+    )
+
+    item = _get_timing_item(converted)
+    assert item is None or 'RFEchoTrainLength' not in item

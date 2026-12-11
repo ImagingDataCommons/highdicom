@@ -8,7 +8,8 @@ from highdicom.legacy.sop import (
     lceread,
 )
 from highdicom.legacy.config import (
-    HarmonizationConfig,
+    HarmonizationRule,
+    get_default_harmonization_rules,
 )
 
 SOP_CLASS_UIDS = {
@@ -18,9 +19,10 @@ SOP_CLASS_UIDS = {
 }
 
 __all__ = [
-    'HarmonizationConfig',
+    'HarmonizationRule',
     'LegacyConvertedEnhancedCTImage',
     'LegacyConvertedEnhancedMRImage',
     'LegacyConvertedEnhancedPETImage',
+    'get_default_harmonization_rules',
     'lceread',
 ]
