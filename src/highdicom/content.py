@@ -2186,7 +2186,10 @@ class LUT(Dataset):
 
         """
         lut_data = self.lut_data
-        return lut_data.min() + lut_data.max() - lut_data
+        # Subtract first so that intermediate values stay within the range of
+        # the original (unsigned) data type: adding min and max first may
+        # overflow
+        return (lut_data.max() - lut_data) + lut_data.min()
 
     def apply(
         self,
