@@ -1384,6 +1384,12 @@ def test_get_volume_multiframe_ct_subvolumes():
     assert np.array_equal(sub_volume.array, full_volume[1, 10:, 20:].array)
     assert np.array_equal(sub_volume.affine, full_volume[1, 10:, 20:].affine)
 
+    sub_volume = im.get_volume(slice_start=1, slice_end=2)
+
+    assert sub_volume.spatial_shape == (1, 512, 512)
+    assert np.array_equal(sub_volume.array, full_volume[0].array)
+    assert np.array_equal(sub_volume.affine, full_volume[0].affine)
+
     sub_volume = im.get_volume(
         slice_start=-1,
         row_start=257,
