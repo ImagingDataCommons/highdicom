@@ -1,4 +1,5 @@
 import datetime
+import warnings
 from unittest import TestCase
 
 import pytest
@@ -415,6 +416,26 @@ def test_lut_maximum_length_truncated_data(dtype):
 
     with pytest.raises(RuntimeError, match='Length of LUTData'):
         _ = lut.lut_data
+
+
+@pytest.mark.parametrize(
+    'dtype,data',
+    [
+        (np.uint8, [100, 150, 200]),
+        (np.uint16, [40000, 50000, 60000]),
+    ]
+)
+def test_lut_inverted_data_no_overflow(dtype, data):
+    # The sum of the minimum and maximum LUT values exceeds the range of the
+    # data type
+    lut = LUT(first_mapped_value=0, lut_data=np.array(data, dtype=dtype))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        inverted = lut.get_inverted_lut_data()
+
+    assert inverted.dtype == dtype
+    np.testing.assert_array_equal(inverted, data[::-1])
 
 
 @pytest.mark.parametrize('copy', [None, True, False])
