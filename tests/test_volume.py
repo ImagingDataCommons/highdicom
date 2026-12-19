@@ -821,6 +821,17 @@ def test_volume_transformer():
         with pytest.raises(ValueError):
             transformer(np.array([oob_indices]))
 
+    cropped = geometry[1:3, :16, :16]
+    transformer = VolumeToVolumeTransformer(
+        geometry,
+        cropped,
+        check_bounds=True,
+    )
+    assert np.array_equal(transformer(np.array([[1, 15, 15]])), [[0, 15, 15]])
+    assert transformer(np.empty((0, 3))).shape == (0, 3)
+    with pytest.raises(ValueError):
+        transformer(np.array([[1, 0, 0], [1, 0, 1], [1, 0, 2], [0, 0, 0]]))
+
     geometry3 = geometry2.permute_spatial_axes([2, 1, 0])
     expected = np.array(
         [
