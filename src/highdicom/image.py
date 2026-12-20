@@ -7817,8 +7817,11 @@ class _Image(SOPClass):
                     slice_start = slice_start - 1
 
             if slice_end is not None:
-                if slice_start == 0:
-                    raise ValueError()
+                if slice_end == 0:
+                    raise ValueError(
+                        "Value of 'slice_end' cannot be 0. Did you mean to "
+                        "pass 'as_indices=True'?"
+                    )
                 elif slice_end > 0:
                     slice_end = slice_end - 1
 
