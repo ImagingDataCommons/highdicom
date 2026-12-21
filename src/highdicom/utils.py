@@ -2,7 +2,6 @@ import itertools
 from collections.abc import Sequence
 import warnings
 
-import numpy as np
 from pydicom.dataset import Dataset
 
 from highdicom.content import PlanePositionSequence
