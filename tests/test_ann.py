@@ -91,7 +91,7 @@ class TestMeasurements(unittest.TestCase):
             )
 
     def test_construction_all_values_nan(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match='at least one value'):
             Measurements(
                 name=codes.SCT.Area,
                 values=np.array([np.nan, np.nan]),
@@ -100,7 +100,8 @@ class TestMeasurements(unittest.TestCase):
 
     def test_get_values_empty_after_read(self):
         # As written by highdicom 0.29.1 and earlier for a measurement that
-        # was missing for every annotation
+        # was missing for every annotation. This is not standards-compliant,
+        # since Floating Point Values is a Type 1 attribute.
         dataset = Dataset()
         name = Dataset()
         name.CodeValue = '42798000'
@@ -120,7 +121,8 @@ class TestMeasurements(unittest.TestCase):
 
         measurements = Measurements.from_dataset(dataset)
 
-        values = measurements.get_values(2)
+        with pytest.warns(UserWarning, match='not standards-compliant'):
+            values = measurements.get_values(2)
         assert values.shape == (2, )
         assert np.all(np.isnan(values))
 

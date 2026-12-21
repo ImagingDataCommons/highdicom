@@ -1,5 +1,6 @@
 """Content that is specific to Annotation IODs."""
 from copy import deepcopy
+import warnings
 from typing import cast
 from collections.abc import Sequence
 from typing_extensions import Self
@@ -111,8 +112,22 @@ class Measurements(Dataset):
         item = self.MeasurementValuesSequence[0]
         values = np.zeros((number_of_annotations, ), np.float32)
         values[:] = np.float32(np.nan)
-        # Up to version 0.29.1, highdicom wrote empty values for a measurement
-        # that was missing for every annotation, which pydicom reads as None
+        if not item.FloatingPointValues:
+            # Floating Point Values is a Type 1 attribute, so a file in which
+            # it is empty is not standards-compliant. Highdicom 0.29.1 and
+            # earlier wrote such files for a measurement that was missing for
+            # every annotation (pydicom reads the empty value as None).
+            warnings.warn(
+                'The Floating Point Values of the measurement are empty, so '
+                'this file is not standards-compliant. It was probably '
+                'created with highdicom 0.29.1 or earlier. Consider '
+                're-creating the file with a newer version of highdicom. For '
+                'more information visit '
+                'https://highdicom.readthedocs.io/en/latest/release_notes.html'
+                '#empty-annotation-measurements',
+                UserWarning,
+                stacklevel=2,
+            )
         stored_values = np.frombuffer(
             item.FloatingPointValues or b'',
             np.float32
