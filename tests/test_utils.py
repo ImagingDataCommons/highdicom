@@ -4,7 +4,11 @@ import itertools
 
 from pydicom import dcmread
 from pydicom.dataset import Dataset
-from pydicom.uid import VLWholeSlideMicroscopyImageStorage
+from pydicom.uid import (
+    VLSlideCoordinatesMicroscopicImageStorage,
+    VLWholeSlideMicroscopyImageStorage,
+    generate_uid,
+)
 
 import pytest
 
@@ -15,7 +19,9 @@ from highdicom.utils import (
     compute_plane_position_tiled_full,
     compute_plane_position_slide_per_frame,
     are_plane_positions_tiled_full,
+    get_plane_positions_of_series,
 )
+from highdicom.spatial import map_pixel_into_coordinate_system
 
 
 params_plane_positions = [
@@ -188,6 +194,39 @@ def test_compute_plane_position_slide_per_frame():
             tiles_per_row *
             tiles_per_column
         )
+
+
+def test_get_plane_positions_of_series_slide():
+    image = Dataset()
+    image.SOPClassUID = VLSlideCoordinatesMicroscopicImageStorage
+    image.FrameOfReferenceUID = generate_uid()
+    image.Rows = 10
+    image.Columns = 20
+    image.ImageOrientationSlide = [0.0, -1.0, 0.0, -1.0, 0.0, 0.0]
+    image.PixelSpacing = [0.5, 0.5]
+    center_item = Dataset()
+    center_item.XOffsetInSlideCoordinateSystem = 30.0
+    center_item.YOffsetInSlideCoordinateSystem = 40.0
+    center_item.ZOffsetInSlideCoordinateSystem = 2.0
+    image.ImageCenterPointCoordinatesSequence = [center_item]
+
+    plane_positions = get_plane_positions_of_series([image])
+
+    assert len(plane_positions) == 1
+    item = plane_positions[0][0]
+    origin = (
+        item.XOffsetInSlideCoordinateSystem,
+        item.YOffsetInSlideCoordinateSystem,
+        item.ZOffsetInSlideCoordinateSystem,
+    )
+    assert origin == pytest.approx((32.5, 45.0, 2.0))
+    center = map_pixel_into_coordinate_system(
+        index=(image.Columns / 2, image.Rows / 2),
+        image_position=origin,
+        image_orientation=image.ImageOrientationSlide,
+        pixel_spacing=image.PixelSpacing,
+    )
+    assert center == pytest.approx((30.0, 40.0, 2.0))
 
 
 def test_are_plane_positions_tiled_full():
