@@ -234,17 +234,12 @@ def get_plane_positions_of_series(
             x_center = center_item.XOffsetInSlideCoordinateSystem
             y_center = center_item.YOffsetInSlideCoordinateSystem
             z_center = center_item.ZOffsetInSlideCoordinateSystem
-            offset_coordinate = map_pixel_into_coordinate_system(
-                index=((img.Columns / 2, img.Rows / 2)),
-                image_position=(0., 0., 0.),
+            origin_coordinate = map_pixel_into_coordinate_system(
+                index=((-img.Columns / 2, -img.Rows / 2)),
+                image_position=(x_center, y_center, z_center),
                 image_orientation=img.ImageOrientationSlide,
                 pixel_spacing=img.PixelSpacing
             )
-            center_coordinate = np.array(
-                (x_center, y_center, z_center),
-                dtype=float
-            )
-            origin_coordinate = center_coordinate - offset_coordinate
             plane_positions.append(
                 PlanePositionSequence(
                     coordinate_system=CoordinateSystemNames.SLIDE,
