@@ -761,7 +761,7 @@ def test_volume_transformer():
         ]
     )
 
-    geometry2 = geometry[1:11, 5:15, 8:18]
+    geometry2 = geometry[1:11, 5:15, 8:24]
 
     for round_output in [False, True]:
         for check_bounds in [False, True]:
@@ -785,7 +785,7 @@ def test_volume_transformer():
         check_bounds=True,
     )
     out_of_bounds_indices = np.array([[31, 0, 0]])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Bounds check failed"):
         transformer(out_of_bounds_indices)
 
     expected = np.array(
@@ -814,23 +814,17 @@ def test_volume_transformer():
         check_bounds=True,
     )
     for oob_indices in [
-        [0, 5, 8],
-        [0, 0, 1],
-        [11, 5, 8],
+        [[0, 5, 8]],
+        [[0, 0, 1]],
+        [[11, 5, 8]],
+        [[1, 5, 8], [1, 5, 9], [1, 5, 10], [0, 5, 8]],
     ]:
-        with pytest.raises(ValueError):
-            transformer(np.array([oob_indices]))
+        with pytest.raises(ValueError, match="Bounds check failed"):
+            transformer(np.array(oob_indices))
 
-    cropped = geometry[1:3, :16, :16]
-    transformer = VolumeToVolumeTransformer(
-        geometry,
-        cropped,
-        check_bounds=True,
-    )
-    assert np.array_equal(transformer(np.array([[1, 15, 15]])), [[0, 15, 15]])
+    # Index 15 is valid along the third axis but exceeds the first axis.
+    assert np.array_equal(transformer(np.array([[1, 5, 23]])), [[0, 0, 15]])
     assert transformer(np.empty((0, 3))).shape == (0, 3)
-    with pytest.raises(ValueError):
-        transformer(np.array([[1, 0, 0], [1, 0, 1], [1, 0, 2], [0, 0, 0]]))
 
     geometry3 = geometry2.permute_spatial_axes([2, 1, 0])
     expected = np.array(
