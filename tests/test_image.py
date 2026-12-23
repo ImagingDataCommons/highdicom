@@ -1234,6 +1234,35 @@ def test_tiled_full_no_dimension_index():
     assert np.array_equal(tpm1, tpm2)
 
 
+def test_tiled_full_other_dimension_index():
+    # There is no requirement on the indices in the dimension index sequence
+    # for TILED FULL images. Hammamatsu have been observed to use
+    # PlanePositionSlideSequence here (using a sequence attribute is noted as
+    # valid in a note in C.7.6.17.1)
+    file_path = Path(__file__)
+    data_dir = file_path.parent.parent.joinpath('data')
+    f = data_dir / 'test_files/sm_image.dcm'
+    im = imread(f)
+
+    dcm = pydicom.dcmread(f)
+
+    # Replace with dimension index sequence containing just
+    # PlanePositionSlideSequence
+    del dcm.DimensionIndexSequence
+    dim_ind_item = pydicom.Dataset()
+    dim_ind_item.DimensionOrganizationUID = UID()
+    # Plane Position Slide Sequence
+    dim_ind_item.DimensionIndexPointer = 0x0048_021A
+    dim_ind_item.DimensionDescriptionLabel = "Plane position slide"
+
+    dcm.DimensionIndexSequence = [dim_ind_item]
+    im_no_other_ind = Image.from_dataset(dcm, copy=False)
+
+    tpm1 = im.get_total_pixel_matrix()
+    tpm2 = im_no_other_ind.get_total_pixel_matrix()
+    assert np.array_equal(tpm1, tpm2)
+
+
 def test_get_total_pixel_matrix_dtypes():
     file_path = Path(__file__)
     data_dir = file_path.parent.parent.joinpath('data')
