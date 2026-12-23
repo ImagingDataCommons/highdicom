@@ -426,5 +426,5 @@ no value for any annotation in the group instead.
 
 Existing files can still be read: :meth:`highdicom.ann.Measurements.get_values`
 returns NaN for every annotation and emits a ``UserWarning``. Since the files
-are not standards-compliant, we recommend re-creating them with a newer
-version of highdicom.
+are not standard-compliant, we recommend re-creating them and omitting the
+measurements.

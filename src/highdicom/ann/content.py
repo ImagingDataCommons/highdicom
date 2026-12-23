@@ -114,14 +114,14 @@ class Measurements(Dataset):
         values[:] = np.float32(np.nan)
         if not item.FloatingPointValues:
             # Floating Point Values is a Type 1 attribute, so a file in which
-            # it is empty is not standards-compliant. Highdicom 0.29.1 and
+            # it is empty is not standard-compliant. Highdicom 0.29.1 and
             # earlier wrote such files for a measurement that was missing for
             # every annotation (pydicom reads the empty value as None).
             warnings.warn(
                 'The Floating Point Values of the measurement are empty, so '
-                'this file is not standards-compliant. It was probably '
+                'this file is not standard-compliant. It may have been '
                 'created with highdicom 0.29.1 or earlier. Consider '
-                're-creating the file with a newer version of highdicom. For '
+                're-creating the file and omitting the measurements. For '
                 'more information visit '
                 'https://highdicom.readthedocs.io/en/latest/release_notes.html'
                 '#empty-annotation-measurements',
