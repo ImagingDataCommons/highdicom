@@ -407,3 +407,24 @@ Note that the new defaults are more permissive for rounding error in
 individual positions and spacings, but the far-end alignment check may reject
 large volumes with slightly inexact spacings that were previously accepted. If
 this occurs, increase ``position_tol``.
+
+.. _empty-annotation-measurements:
+
+Empty Annotation Measurements
+-----------------------------
+
+In highdicom 0.29.1 and earlier, a :class:`highdicom.ann.Measurements` whose
+values were NaN for every annotation was written with an empty Floating Point
+Values attribute (and an empty Annotation Index List). Floating Point Values is
+a Type 1 attribute, so such files are not standards-compliant, and other
+software may fail to read them. Reading the measurements of such a file with
+an affected version also failed with a ``TypeError``.
+
+Later versions raise a ``ValueError`` when all values passed to
+:class:`highdicom.ann.Measurements` are NaN. Leave out a measurement that has
+no value for any annotation in the group instead.
+
+Existing files can still be read: :meth:`highdicom.ann.Measurements.get_values`
+returns NaN for every annotation and emits a ``UserWarning``. Since the files
+are not standard-compliant, we recommend re-creating them and omitting the
+measurements.

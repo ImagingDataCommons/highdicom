@@ -90,6 +90,42 @@ class TestMeasurements(unittest.TestCase):
                 unit=codes.UCUM.Millimeter
             )
 
+    def test_construction_all_values_nan(self):
+        with pytest.raises(ValueError, match='at least one value'):
+            Measurements(
+                name=codes.SCT.Area,
+                values=np.array([np.nan, np.nan]),
+                unit=codes.UCUM.SquareMicrometer
+            )
+
+    def test_get_values_empty_after_read(self):
+        # As written by highdicom 0.29.1 and earlier for a measurement that
+        # was missing for every annotation. This is not standards-compliant,
+        # since Floating Point Values is a Type 1 attribute.
+        dataset = Dataset()
+        name = Dataset()
+        name.CodeValue = '42798000'
+        name.CodingSchemeDesignator = 'SCT'
+        name.CodeMeaning = 'Area'
+        dataset.ConceptNameCodeSequence = [name]
+        unit = Dataset()
+        unit.CodeValue = 'um2'
+        unit.CodingSchemeDesignator = 'UCUM'
+        unit.CodeMeaning = 'Square micrometer'
+        dataset.MeasurementUnitsCodeSequence = [unit]
+        measurement_values = Dataset()
+        measurement_values.FloatingPointValues = b''
+        measurement_values.AnnotationIndexList = b''
+        dataset.MeasurementValuesSequence = [measurement_values]
+        dataset = write_and_read_dataset(dataset)
+
+        measurements = Measurements.from_dataset(dataset)
+
+        with pytest.warns(UserWarning, match='not standard-compliant'):
+            values = measurements.get_values(2)
+        assert values.shape == (2, )
+        assert np.all(np.isnan(values))
+
     def test_alternative_construction_from_dataset(self):
         dataset = Dataset()
         name = Dataset()
