@@ -959,6 +959,14 @@ class AdvancedBlendingPresentationState(SOPClass):
         self.copy_specimen_information(ref_im)
         self._add_contributing_equipment(contributing_equipment)
 
+        # Frame of Reference
+        self.FrameOfReferenceUID = ref_im.FrameOfReferenceUID
+        self.PositionReferenceIndicator = getattr(
+            ref_im,
+            'PositionReferenceIndicator',
+            None
+        )
+
         # Advanced Blending Presentation State
         blending_input_numbers = np.zeros(
             (len(blending_display), ),
