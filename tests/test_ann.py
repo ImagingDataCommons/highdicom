@@ -121,7 +121,7 @@ class TestMeasurements(unittest.TestCase):
 
         measurements = Measurements.from_dataset(dataset)
 
-        with pytest.warns(UserWarning, match='not standards-compliant'):
+        with pytest.warns(UserWarning, match='not standard-compliant'):
             values = measurements.get_values(2)
         assert values.shape == (2, )
         assert np.all(np.isnan(values))
