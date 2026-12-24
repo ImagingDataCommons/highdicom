@@ -227,6 +227,167 @@ that could be used to form a :class:`highdicom.Volume`). This is optional,
 Legacy Converted Enhanced images that are not volumes are still entirely valid
 according to the DICOM standard.
 
+.. _legacy-harmonization:
+
+Harmonization Rules
+-------------------
+
+Legacy single-frame images often encode information in ways that do not map
+directly onto the attributes of the enhanced multi-frame IODs. For example, the
+legacy "Scan Options" attribute of an MR image is a list of short codes such as
+``"PFP"`` (partial Fourier in the phase direction), whereas the enhanced MR
+IODs describe the same information using separate attributes such as
+"Partial Fourier" and "Partial Fourier Direction" within the "MR Modifier
+Sequence". Some useful information is only stored in vendor-specific private
+attributes.
+
+Highdicom uses *harmonization rules* to derive values of standard attributes
+in the converted image from attributes (standard or private) of the legacy
+images. Each rule is a :class:`highdicom.legacy.HarmonizationRule` with:
+
+- A unique ``name`` consisting of lowercase letters, digits and hyphens, e.g.
+  ``"partial-fourier-direction"``.
+- The ``source_tags`` it reads from the legacy images, given as tags or as
+  keywords for standard attributes. A rule using private tags also specifies
+  the ``private_creator_name`` for those tags.
+- The ``destination_keyword`` of the attribute it populates, and the
+  ``destination_sequence_keyword`` of the functional group sequence that
+  attribute belongs in. If the destination sequence is ``None``, the attribute
+  is placed at the top level of the converted image.
+- An optional ``mapping`` function that receives the values of the source
+  attributes and returns the value for the destination attribute, or ``None``
+  if no value should be set. Without a mapping, the single source value is
+  copied as-is.
+
+Rules are applied as follows:
+
+- A rule is only applied to a legacy image if all of its source attributes are
+  present and non-empty in that image. Rules do not infer that a feature was
+  *not* used from the absence of a value.
+- If a rule gives the same value for every legacy image, the destination
+  attribute is placed in the shared functional groups. Otherwise it is placed
+  in the per-frame functional groups.
+- Rules with a top-level destination are applied only if they give the same
+  value for every legacy image.
+- The source attributes are not removed: they are still copied into the
+  unassigned converted attributes sequences as usual.
+
+Default Rules
+~~~~~~~~~~~~~
+
+Highdicom includes a set of default rules, which are applied automatically. At
+present these only exist for MR images. They interpret values of standard
+attributes (such as "Scan Options", "Sequence Variant" and "Scanning
+Sequence") that are defined by the standard or used by particular
+manufacturers, as well as some vendor-specific private attributes (for example,
+Philips private attributes are used to determine the RF and gradient echo train
+lengths, and GE private attributes are used to describe parallel imaging). All
+default rules are applied to all legacy images, regardless
+of manufacturer. You can list the default rules for a modality as follows:
+
+.. code-block:: python
+
+  import highdicom as hd
+
+  for rule in hd.legacy.get_default_harmonization_rules("MR"):
+      print(rule.name, "-", rule.description)
+
+Many of the default rules populate attributes that belong to the Enhanced MR
+Image IOD but not to the Legacy Converted Enhanced MR Image IOD, such as the
+"MR Modifier Sequence". These rules are only applied when
+``include_enhanced_groups`` is ``True`` (the default). Otherwise, they are
+skipped without any warning.
+
+Disabling Rules
+~~~~~~~~~~~~~~~
+
+To prevent a rule from being applied, pass its name in the
+``disabled_harmonization_rules`` parameter. If a name you pass does not match
+any rule (e.g. because of a typo), highdicom logs a warning and otherwise
+ignores it. To disable all default rules, pass
+``use_default_harmonization_rules=False``.
+
+.. code-block:: python
+
+  import highdicom as hd
+
+  multiframe = hd.legacy.LegacyConvertedEnhancedMRImage(
+      mr_series,
+      series_number=1,
+      instance_number=1,
+      series_instance_uid=hd.UID(),
+      sop_instance_uid=hd.UID(),
+      disabled_harmonization_rules=["partial-fourier-direction"],
+  )
+
+Adding Custom Rules
+~~~~~~~~~~~~~~~~~~~
+
+You can provide your own rules with the ``harmonization_rules`` parameter. This
+is particularly useful for information that is only available in private
+attributes. For example, suppose that a (hypothetical) scanner stores the
+number of RF echoes in the private attribute (0029,xx10) with private creator
+"ACME MR 01". The following rule copies it into the "RF Echo Train Length"
+attribute of the "MR Timing and Related Parameters Sequence":
+
+.. code-block:: python
+
+  from pydicom.tag import Tag
+  import highdicom as hd
+
+  acme_etl_rule = hd.legacy.HarmonizationRule(
+      name="acme-rf-echo-train-length",
+      destination_keyword="RFEchoTrainLength",
+      destination_sequence_keyword="MRTimingAndRelatedParametersSequence",
+      source_tags=[Tag(0x0029, 0x1010)],
+      private_creator_name="ACME MR 01",
+      description="RF echo train length from ACME private attribute.",
+  )
+
+  multiframe = hd.legacy.LegacyConvertedEnhancedMRImage(
+      mr_series,
+      series_number=1,
+      instance_number=1,
+      series_instance_uid=hd.UID(),
+      sop_instance_uid=hd.UID(),
+      harmonization_rules=[acme_etl_rule],
+  )
+
+The "xx" part of a private tag (its block position) is ignored. Highdicom finds
+the block reserved by the given private creator in each legacy image. Rules
+that use private tags have no effect if ``skip_private_attributes`` is
+``True``.
+
+A mapping function lets you derive a value from one or more attributes:
+
+.. code-block:: python
+
+  def diffusion_directionality(sequence_name):
+      # Return None for values that cannot be interpreted
+      if sequence_name.endswith("b0"):
+          return "NONE"
+      return None
+
+  b0_rule = hd.legacy.HarmonizationRule(
+      name="b0-diffusion-directionality",
+      destination_keyword="DiffusionDirectionality",
+      destination_sequence_keyword="MRDiffusionSequence",
+      source_tags=["SequenceName"],
+      mapping=diffusion_directionality,
+  )
+
+Custom rules follow these conventions:
+
+- Custom rules are applied after the default rules. If a custom rule and a
+  default rule set the same attribute, the value from the custom rule is used.
+- Rule names must be unique. A custom rule may not use the name of a default
+  rule, even a disabled one, unless ``use_default_harmonization_rules`` is
+  ``False``. To replace a default rule, disable it and add your own rule under
+  a different name.
+- A custom rule with a destination that is not allowed in the converted image
+  causes an error. This includes a destination that belongs only to the
+  enhanced IOD while ``include_enhanced_groups=False``.
+
 Reading Legacy Converted Enhanced Images
 ----------------------------------------
 
