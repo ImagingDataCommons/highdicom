@@ -754,6 +754,12 @@ class _CombinedPixelTransform:
                                 "a single transform."
                             )
                         voi_center_width = (float(voi_center), float(voi_width))
+                        voi_function = str(
+                            voi_transform_selector.get(
+                                'VOILUTFunction',
+                                'LINEAR'
+                            )
+                        )
                 else:
                     # Need to find existing VOI LUT information
                     if 'VOILUTSequence' in image:
