@@ -427,8 +427,14 @@ class AnnotationGroup(Dataset):
                 'same dimensions.'
             ) from e
 
-        if coordinates.dtype.kind in ('u', 'i'):
+        # Coordinates can only be stored as 32-bit or 64-bit floating-point
+        # numbers.
+        if coordinates.dtype.kind in ('u', 'i') or (
+            coordinates.dtype == np.half
+        ):
             coordinates = coordinates.astype(np.float32)
+        elif coordinates.dtype == np.longdouble:
+            coordinates = coordinates.astype(np.double)
 
         if coordinates.ndim != 2:
             raise ValueError(

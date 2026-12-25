@@ -556,6 +556,37 @@ class TestAnnotationGroup(unittest.TestCase):
         with pytest.raises(AttributeError):
             AnnotationGroup.from_dataset(dataset)
 
+    def test_construction_graphic_data_types(self):
+        graphic_data = [
+            np.array([[10.5, 20.25]]),
+            np.array([[100.0, 200.0]]),
+        ]
+        for dtype, stored_dtype in [
+            (np.float16, np.float32),
+            (np.float32, np.float32),
+            (np.float64, np.float64),
+            (np.longdouble, np.float64),
+        ]:
+            with self.subTest(dtype=dtype):
+                group = AnnotationGroup(
+                    number=1,
+                    uid=UID(),
+                    label='first',
+                    annotated_property_category=codes.SCT.AnatomicalStructure,
+                    annotated_property_type=codes.SCT.Cell,
+                    algorithm_type=AnnotationGroupGenerationTypeValues.MANUAL,
+                    graphic_type=GraphicTypeValues.POINT,
+                    graphic_data=[item.astype(dtype) for item in graphic_data],
+                )
+
+                # Decode the stored values rather than the original arrays
+                parsed_group = AnnotationGroup.from_dataset(group)
+                decoded = parsed_group.get_graphic_data(coordinate_type='2D')
+                assert len(decoded) == len(graphic_data)
+                for item, expected in zip(decoded, graphic_data):
+                    assert item.dtype == stored_dtype
+                    np.testing.assert_array_equal(item, expected)
+
     def test_construction_with_wrong_graphic_data_point(self):
         with pytest.raises(ValueError):
             AnnotationGroup(
