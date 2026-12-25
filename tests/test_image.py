@@ -13,6 +13,7 @@ import re
 
 from highdicom import (
     Image,
+    LUT,
     Volume,
     imread,
 )
@@ -675,6 +676,47 @@ def test_combined_transform_multiple_vois():
             apply_voi_transform=None,
             voi_transform_selector=invalid_external_voi,
         )
+
+
+@pytest.mark.parametrize(
+    'voi_lut_function',
+    [None, 'LINEAR', 'LINEAR_EXACT', 'SIGMOID'],
+)
+def test_combined_transform_external_voi_function(voi_lut_function):
+    # The function of a user-defined window should be used, both with a rescale
+    # slope/intercept and with a modality LUT
+    external_voi = VOILUTTransformation(
+        window_center=40,
+        window_width=400,
+        voi_lut_function=voi_lut_function,
+    )
+
+    rescale_dcm = pydicom.dcmread(get_testdata_file('CT_small.dcm'))
+    rescaled = (
+        rescale_dcm.pixel_array * float(rescale_dcm.RescaleSlope) +
+        float(rescale_dcm.RescaleIntercept)
+    )
+    tf = _CombinedPixelTransform(
+        rescale_dcm,
+        apply_voi_transform=True,
+        voi_transform_selector=external_voi,
+    )
+    assert np.allclose(
+        tf(rescale_dcm.pixel_array),
+        external_voi.apply(rescaled),
+    )
+
+    lut_dcm = pydicom.dcmread(get_testdata_file('mlut_18.dcm'))
+    modality_lut = LUT.from_dataset(lut_dcm.ModalityLUTSequence[0])
+    tf = _CombinedPixelTransform(
+        lut_dcm,
+        apply_voi_transform=True,
+        voi_transform_selector=external_voi,
+    )
+    assert np.allclose(
+        tf(lut_dcm.pixel_array),
+        external_voi.apply(modality_lut.apply(lut_dcm.pixel_array)),
+    )
 
 
 def test_combined_transform_voi_lut():
