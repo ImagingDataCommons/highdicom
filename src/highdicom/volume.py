@@ -4672,9 +4672,8 @@ class VolumeToVolumeTransformer:
         if self._round_output:
             output_dtype = indices.dtype if input_is_int else np.int64
             output_indices = np.around(output_indices).astype(output_dtype)
-        else:
-            if not input_is_int:
-                output_indices = output_indices.astype(indices.dtype)
+        elif indices.dtype.kind == 'f':
+            output_indices = output_indices.astype(indices.dtype)
 
         if self._check_bounds and output_indices.size > 0:
             bounds_fail = False

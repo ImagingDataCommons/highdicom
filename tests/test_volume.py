@@ -851,6 +851,46 @@ def test_volume_transformer():
             assert np.array_equal(outputs, expected)
 
 
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16, np.uint32, np.uint64])
+def test_volume_transformer_unsigned_indices(dtype):
+    geometry = VolumeGeometry(
+        np.eye(4),
+        [10, 10, 10],
+        coordinate_system="PATIENT",
+    )
+    affine = np.eye(4)
+    affine[0, 3] = 2.25
+    shifted = VolumeGeometry(
+        affine,
+        [10, 10, 10],
+        coordinate_system="PATIENT",
+    )
+    indices = np.array([[1, 5, 5], [4, 5, 5]], dtype=dtype)
+
+    outputs = VolumeToVolumeTransformer(geometry, shifted)(indices)
+    assert outputs.dtype == np.float64
+    assert np.array_equal(outputs, [[-1.25, 5, 5], [1.75, 5, 5]])
+
+    # The rounded output must be able to hold negative indices
+    outputs = VolumeToVolumeTransformer(
+        geometry,
+        shifted,
+        round_output=True,
+    )(indices)
+    assert outputs.dtype == np.int64
+    assert np.array_equal(outputs, [[-1, 5, 5], [2, 5, 5]])
+
+    # Only the second point is inside the output volume
+    transformer = VolumeToVolumeTransformer(
+        geometry,
+        shifted,
+        check_bounds=True,
+    )
+    assert np.array_equal(transformer(indices[1:]), [[1.75, 5, 5]])
+    with pytest.raises(ValueError, match="Bounds check failed"):
+        transformer(indices[:1])
+
+
 @pytest.mark.parametrize(
     'crop,pad,permute,reversible',
     [
