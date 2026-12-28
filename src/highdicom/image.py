@@ -6039,7 +6039,7 @@ class _Image(SOPClass):
                 column_data = [source_sop_instance_uids]
             else:
                 column_defs.append('ReferencedFrameNumber INTEGER NOT NULL')
-                join_cols.append('ReferencedSOPInstanceUID')
+                join_cols.append('ReferencedFrameNumber')
                 column_data = [
                     [source_sop_instance_uids[0]] * len(source_frame_numbers),
                     source_frame_numbers,
@@ -7199,7 +7199,6 @@ class _Image(SOPClass):
 
         """
         normalized_queries: dict[tuple[str, str], Any] = {}
-        tag: BaseTag | None = None
 
         if len(queries) == 0:
             raise ValueError("Query definitions must not be empty.")
@@ -7209,6 +7208,7 @@ class _Image(SOPClass):
 
         for p, value in queries.items():
             table_name = 'FrameLUT'  # default that may be overridden
+            tag: BaseTag | None = None
 
             if isinstance(p, int):  # also covers BaseTag
                 tag = BaseTag(p)
@@ -7453,6 +7453,7 @@ class _Image(SOPClass):
         filters: dict[int | str, Any] | None = None,
         filters_use_indices: bool = False,
         allow_missing_values: bool = False,
+        frame_refs_joined: bool = False,
     ) -> str:
         """Get a SQL-syntax filter string from filter definitions.
 
@@ -7468,6 +7469,11 @@ class _Image(SOPClass):
         allow_missing_values: bool, optional
             Allow queries to include values that are not present in the dataset.
             Relevant parts of the output volume will be left blank.
+        frame_refs_joined: bool, optional
+            Whether the query that uses the filter string joins the
+            FrameReferenceLUT table. If so, filters on that table apply to the
+            joined reference. Otherwise, they select every frame that has at
+            least one matching reference.
 
         Returns
         -------
@@ -7484,10 +7490,24 @@ class _Image(SOPClass):
             )
 
             filter_comparisons = []
+            frame_ref_comparisons = []
             for (t, c), v in norm_filters.items():
                 if isinstance(v, str):
                     v = f"'{v}'"
-                filter_comparisons.append(f'{t}.{c} = {v}')
+                if t == 'FrameReferenceLUT' and not frame_refs_joined:
+                    frame_ref_comparisons.append(f'{t}.{c} = {v}')
+                else:
+                    filter_comparisons.append(f'{t}.{c} = {v}')
+
+            if len(frame_ref_comparisons) > 0:
+                # Use a subquery rather than a join because a join would repeat
+                # frames that have multiple matching references
+                filter_comparisons.append(
+                    'FrameLUT.FrameNumber IN ('
+                    'SELECT FrameReferenceLUT.FrameNumber '
+                    'FROM FrameReferenceLUT '
+                    f'WHERE {" AND ".join(frame_ref_comparisons)})'
+                )
 
             filter_str = 'WHERE ' + ' AND '.join(filter_comparisons)
 
@@ -7651,6 +7671,7 @@ class _Image(SOPClass):
             filters=filters,
             filters_use_indices=filters_use_indices,
             allow_missing_values=allow_missing_values,
+            frame_refs_joined=require_frame_refs,
         )
 
         if stack_table_def is None:
@@ -8133,10 +8154,23 @@ class _Image(SOPClass):
         else:
             norm_channel_indices_list = []
 
+        # Channel indices may require a join onto the FrameReferenceLUT table
+        require_frame_refs = any(
+            t == 'FrameReferenceLUT' for (t, _) in all_columns
+        )
+
+        frame_ref_join_line = ''
+        if require_frame_refs:
+            frame_ref_join_line = (
+                'INNER JOIN FrameReferenceLUT ON '
+                'FrameReferenceLUT.FrameNumber = FrameLUT.FrameNumber'
+            )
+
         filter_str = self._prepare_filter_string(
             filters=filters,
             filters_use_indices=filters_use_indices,
             allow_missing_values=allow_missing_values,
+            frame_refs_joined=require_frame_refs,
         )
 
         all_dimensions = [
@@ -8199,6 +8233,7 @@ class _Image(SOPClass):
         select_stmt = (
             f'SELECT {selection_str} '
             'FROM FrameLUT '
+            f'{frame_ref_join_line} '
             f'{" ".join(channel_join_lines)} '
             'WHERE ('
             'FrameLUT.RowPositionInTotalImagePixelMatrix >= '
@@ -8207,7 +8242,7 @@ class _Image(SOPClass):
             ' AND FrameLUT.ColumnPositionInTotalImagePixelMatrix >= '
             f'    {column_offset_start} '
             'AND FrameLUT.ColumnPositionInTotalImagePixelMatrix < '
-            f'{column_end} {filter_str.replace("WHERE", "AND")} '
+            f'{column_end} {filter_str.replace("WHERE", "AND", 1)} '
             ') '
             'ORDER BY '
             '     FrameLUT.RowPositionInTotalImagePixelMatrix,'

@@ -5592,6 +5592,38 @@ class TestSegmentationParsing:
         )
         assert pixels.shape == out_shape
 
+    def test_get_pixels_by_source_frames_one_not_preserved(self):
+        # Only the requested source frames should be checked for whether their
+        # spatial locations are preserved, not others of the same instance
+        ds = deepcopy(self._sm_control_seg_ds)
+        for frame_item in ds.PerFrameFunctionalGroupsSequence:
+            source_item = (
+                frame_item.DerivationImageSequence[0].SourceImageSequence[0]
+            )
+            source_item.SpatialLocationsPreserved = (
+                'NO' if source_item.ReferencedFrameNumber == 2 else 'YES'
+            )
+        seg = Segmentation.from_dataset(ds)
+        source_sop_uid = seg.get_source_image_uids()[0][-1]
+
+        pixels = seg.get_pixels_by_source_frame(
+            source_sop_instance_uid=source_sop_uid,
+            source_frame_numbers=[1, 4],
+        )
+        expected = self._sm_control_seg.get_pixels_by_source_frame(
+            source_sop_instance_uid=source_sop_uid,
+            source_frame_numbers=[1, 4],
+        )
+        assert np.any(pixels)
+        assert np.array_equal(pixels, expected)
+
+        msg = 'locations are not preserved '
+        with pytest.raises(RuntimeError, match=msg):
+            seg.get_pixels_by_source_frame(
+                source_sop_instance_uid=source_sop_uid,
+                source_frame_numbers=[1, 2],
+            )
+
     def test_get_pixels_by_invalid_source_frames(self):
         source_sop_uid = self._sm_control_seg.get_source_image_uids()[0][-1]
 
