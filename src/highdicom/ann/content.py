@@ -275,7 +275,16 @@ class AnnotationGroup(Dataset):
         graphic_data: Sequence[numpy.ndarray]
             Array of ordered spatial coordinates, where each row of an array
             represents a (Column,Row) coordinate pair or (X,Y,Z) coordinate
-            triplet.
+            triplet. Arrays may have an integer data type or data type
+            ``numpy.float16``, ``numpy.float32``, or ``numpy.float64``.
+            Coordinates of type ``numpy.float32`` and ``numpy.float64`` are
+            stored without conversion as 32-bit and 64-bit floating-point
+            numbers, respectively. Integer and ``numpy.float16`` coordinates
+            are stored as 32-bit floating-point numbers, so integers with a
+            magnitude above 2^24 may be rounded. A ``TypeError`` is raised for
+            any other data type, including ``numpy.longdouble`` where it has
+            more than 64 bits. If the arrays have different data types, the
+            data type that results from concatenating them is used.
         algorithm_type: Union[str, highdicom.ann.AnnotationGroupGenerationTypeValues]
             Type of algorithm that was used to generate the annotation
         algorithm_identification: Union[highdicom.AlgorithmIdentificationSequence, None], optional
@@ -429,12 +438,18 @@ class AnnotationGroup(Dataset):
 
         # Coordinates can only be stored as 32-bit or 64-bit floating-point
         # numbers.
-        if coordinates.dtype.kind in ('u', 'i') or (
-            coordinates.dtype == np.half
+        if (
+            coordinates.dtype.kind in ('u', 'i') or
+            coordinates.dtype == np.float16
         ):
             coordinates = coordinates.astype(np.float32)
-        elif coordinates.dtype == np.longdouble:
-            coordinates = coordinates.astype(np.double)
+        elif coordinates.dtype not in (np.float32, np.float64):
+            raise TypeError(
+                'Items of argument "graphic_data" must be arrays of integers '
+                'or of 16-bit, 32-bit, or 64-bit floating-point numbers. Got '
+                f'data type "{coordinates.dtype}". Convert the arrays to a '
+                'supported data type first.'
+            )
 
         if coordinates.ndim != 2:
             raise ValueError(
