@@ -558,14 +558,14 @@ class TestAnnotationGroup(unittest.TestCase):
 
     def test_construction_graphic_data_types(self):
         graphic_data = [
-            np.array([[10.5, 20.25]]),
+            np.array([[10.0, 20.0]]),
             np.array([[100.0, 200.0]]),
         ]
         for dtype, stored_dtype in [
+            (np.int64, np.float32),
             (np.float16, np.float32),
             (np.float32, np.float32),
             (np.float64, np.float64),
-            (np.longdouble, np.float64),
         ]:
             with self.subTest(dtype=dtype):
                 group = AnnotationGroup(
@@ -586,6 +586,30 @@ class TestAnnotationGroup(unittest.TestCase):
                 for item, expected in zip(decoded, graphic_data):
                     assert item.dtype == stored_dtype
                     np.testing.assert_array_equal(item, expected)
+
+    def test_construction_unsupported_graphic_data_types(self):
+        unsupported_dtypes = [np.bool_, np.complex64]
+        if np.dtype(np.longdouble).itemsize > 8:
+            # On some platforms, this is the same as np.float64
+            unsupported_dtypes.append(np.longdouble)
+
+        for dtype in unsupported_dtypes:
+            with self.subTest(dtype=dtype):
+                with pytest.raises(TypeError, match='Got data type'):
+                    AnnotationGroup(
+                        number=1,
+                        uid=UID(),
+                        label='first',
+                        annotated_property_category=(
+                            codes.SCT.AnatomicalStructure
+                        ),
+                        annotated_property_type=codes.SCT.Cell,
+                        algorithm_type=(
+                            AnnotationGroupGenerationTypeValues.MANUAL
+                        ),
+                        graphic_type=GraphicTypeValues.POINT,
+                        graphic_data=[np.array([[10, 20]], dtype=dtype)],
+                    )
 
     def test_construction_with_wrong_graphic_data_point(self):
         with pytest.raises(ValueError):
