@@ -718,6 +718,11 @@ def apply_lut(
 
     last_mapped_value = first_mapped_value + len(lut_data) - 1
 
+    if first_mapped_value != 0:
+        # The first mapped value and the indices into the LUT may not be
+        # representable in the data type of the input array
+        array = array.astype(np.int64)
+
     if clip:
         # Clip because values outside the range should be mapped to the
         # first/last value

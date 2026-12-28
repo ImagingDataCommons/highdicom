@@ -45,7 +45,7 @@ from highdicom import (
     VOILUTTransformation,
     VOILUTFunctionValues,
 )
-from highdicom.pixels import apply_voi_window
+from highdicom.pixels import apply_lut, apply_voi_window
 from highdicom.sr.value_types import (
     CodeContentItem,
     TextContentItem,
@@ -436,6 +436,33 @@ def test_lut_inverted_data_no_overflow(dtype, data):
 
     assert inverted.dtype == dtype
     np.testing.assert_array_equal(inverted, data[::-1])
+
+
+@pytest.mark.parametrize(
+    'dtype,first_mapped_value,number_of_entries,values,expected',
+    [
+        # Index into the LUT exceeds the range of the array's data type
+        (np.int8, -100, 200, [-100, 0, 28, 99], [0, 100, 128, 199]),
+        (np.int16, -20000, 50000, [-20000, 0, 29999], [0, 20000, 49999]),
+        # First mapped value is outside the range of the array's data type
+        (np.uint8, -10, 266, [0, 255], [10, 265]),
+        (np.uint8, 300, 100, [0, 255], [0, 0]),
+    ]
+)
+def test_apply_lut_no_overflow(
+    dtype,
+    first_mapped_value,
+    number_of_entries,
+    values,
+    expected,
+):
+    output = apply_lut(
+        np.array(values, dtype=dtype),
+        lut_data=np.arange(number_of_entries, dtype=np.uint16),
+        first_mapped_value=first_mapped_value,
+    )
+    assert output.dtype == np.uint16
+    np.testing.assert_array_equal(output, expected)
 
 
 @pytest.mark.parametrize('copy', [None, True, False])
