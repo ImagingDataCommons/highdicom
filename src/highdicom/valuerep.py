@@ -168,6 +168,9 @@ def _check_long_string(s: str) -> None:
 def _check_short_text(s: str) -> None:
     """Check that a Python string is valid for use as DICOM Short Text.
 
+    Data elements with this value representation are never multi-valued, so
+    the backslash character is allowed.
+
     Parameters
     ----------
     s: str
@@ -176,8 +179,7 @@ def _check_short_text(s: str) -> None:
     Raises
     ------
     ValueError:
-        If the string s is not valid as a DICOM Short Text due to length or
-        the characters it contains.
+        If the string s is not valid as a DICOM Short Text due to length.
 
     """
     if len(s) > 1024:
@@ -185,15 +187,13 @@ def _check_short_text(s: str) -> None:
             'Values of DICOM value representation Short Text (ST) must not '
             'exceed 1024 characters.'
         )
-    if '\\' in s:
-        raise ValueError(
-            'Values of DICOM value representation Short Text (ST) must not '
-            'contain the backslash character.'
-        )
 
 
 def _check_long_text(s: str) -> None:
     """Check that a Python string is valid for use as DICOM Long Text.
+
+    Data elements with this value representation are never multi-valued, so
+    the backslash character is allowed.
 
     Parameters
     ----------
@@ -203,19 +203,13 @@ def _check_long_text(s: str) -> None:
     Raises
     ------
     ValueError:
-        If the string s is not valid as a DICOM Long Text due to length or
-        the characters it contains.
+        If the string s is not valid as a DICOM Long Text due to length.
 
     """
     if len(s) > 10240:
         raise ValueError(
             'Values of DICOM value representation Long Text (LT) must not '
             'exceed 10240 characters.'
-        )
-    if '\\' in s:
-        raise ValueError(
-            'Values of DICOM value representation Long Text (LT) must not '
-            'contain the backslash character.'
         )
 
 
