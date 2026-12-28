@@ -2663,7 +2663,6 @@ class TestPaletteColorLUTTransformation(TestCase):
         assert extracted == instance
         assert extracted.red_lut.lut_data.tolist() == [10, 15, 20]
 
-
     def setUp(self):
         super().setUp()
 
