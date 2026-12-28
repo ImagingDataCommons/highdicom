@@ -115,7 +115,7 @@ def _parse_palette_color_lut_attributes(dataset: Dataset) -> tuple[
             raise RuntimeError(
                 "LUT data has incorrect length"
             )
-        if strip_final_byte:
+        if strip_final_byte and not is_segmented:
             lut_bytes = lut_bytes[:-1]
         lut_data.append(lut_bytes)
 
