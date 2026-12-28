@@ -718,15 +718,26 @@ def apply_lut(
 
     last_mapped_value = first_mapped_value + len(lut_data) - 1
 
-    if first_mapped_value != 0:
-        # The first mapped value and the indices into the LUT may not be
-        # representable in the data type of the input array
-        array = array.astype(np.int64)
+    # Largest value left after clipping. LUT entries beyond the range of the
+    # array's data type can never be reached, so they do not require a cast
+    info = np.iinfo(array.dtype)
+    max_value = max(first_mapped_value, min(last_mapped_value, info.max))
+    max_index = max_value - first_mapped_value
+
+    if first_mapped_value < info.min or max(max_value, max_index) > info.max:
+        # The first mapped value or the indices into the LUT do not fit in the
+        # array's data type. Cast to the smallest data type that holds them and
+        # all possible values of the array
+        low = min(first_mapped_value, info.min)
+        high = max(max_value, max_index, info.max)
+        array = array.astype(
+            np.min_scalar_type(min(low, -high - 1) if low < 0 else high)
+        )
 
     if clip:
         # Clip because values outside the range should be mapped to the
         # first/last value
-        array = np.clip(array, first_mapped_value, last_mapped_value)
+        array = np.clip(array, first_mapped_value, max_value)
     else:
         if array.min() < first_mapped_value or array.max() > last_mapped_value:
             raise ValueError(

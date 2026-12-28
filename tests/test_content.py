@@ -447,6 +447,10 @@ def test_lut_inverted_data_no_overflow(dtype, data):
         # First mapped value is outside the range of the array's data type
         (np.uint8, -10, 266, [0, 255], [10, 265]),
         (np.uint8, 300, 100, [0, 255], [0, 0]),
+        # LUT extends beyond the range of the array's data type
+        (np.uint8, 0, 4096, [0, 255], [0, 255]),
+        (np.uint8, 10, 4096, [0, 10, 255], [0, 0, 245]),
+        (np.int16, -1024, 65536, [-32768, 0, 32767], [0, 1024, 33791]),
     ]
 )
 def test_apply_lut_no_overflow(
