@@ -1194,6 +1194,7 @@ def test_get_frame_bits_stored_less_than_bits_allocated(lazy):
     im = imread(buf, lazy_frame_retrieval=lazy)
 
     assert np.array_equal(im.get_stored_frame(1), expected)
+    assert np.array_equal(im.get_stored_frames([1])[0], expected)
     assert np.array_equal(
         im.get_frame(1, apply_modality_transform=False),
         expected,

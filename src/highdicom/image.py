@@ -4679,7 +4679,7 @@ class _Image(SOPClass):
                         samples_per_pixel=self.SamplesPerPixel,
                         bits_allocated=self.BitsAllocated,
                         bits_stored=self.get(
-                            'BitsAllocated',
+                            'BitsStored',
                             self.BitsAllocated
                         ),
                         photometric_interpretation=(
