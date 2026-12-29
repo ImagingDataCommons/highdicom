@@ -6007,6 +6007,41 @@ class TestSRUtilities(unittest.TestCase):
         items = find_content_items(my_sr_document)
         assert len(items) == 8
 
+    def test_find_content_items_filtered_by_name_with_scheme_version(self):
+        name = CodedConcept(
+            value='1234',
+            scheme_designator='99TEST',
+            meaning='Test concept',
+            scheme_version='1.0',
+        )
+        container = ContainerContentItem(
+            name=codes.DCM.ImagingMeasurements,
+        )
+        container.ContentSequence = [
+            TextContentItem(
+                name=name,
+                value='text',
+                relationship_type=RelationshipTypeValues.CONTAINS,
+            )
+        ]
+        items = find_content_items(container, name=name)
+        assert len(items) == 1
+        other_version = CodedConcept(
+            value='1234',
+            scheme_designator='99TEST',
+            meaning='Test concept',
+            scheme_version='2.0',
+        )
+        items = find_content_items(container, name=other_version)
+        assert len(items) == 0
+        no_version = CodedConcept(
+            value='1234',
+            scheme_designator='99TEST',
+            meaning='Test concept',
+        )
+        items = find_content_items(container, name=no_version)
+        assert len(items) == 1
+
     def test_find_content_items_filtered_by_name(self):
         items = find_content_items(
             self._sr_document,

@@ -97,12 +97,18 @@ def find_content_items(
             else:
                 code_value = name_code.URNCodeValue
 
+            # A query without a version matches any version of the name
+            if name is not None and name.scheme_version is not None:
+                scheme_version = name_code.get('CodingSchemeVersion')
+            else:
+                scheme_version = None
             item = ContentItem(
                 value_type=content_item.ValueType,
                 name=CodedConcept(
                     value=code_value,
                     scheme_designator=name_code.CodingSchemeDesignator,
-                    meaning=name_code.CodeMeaning
+                    meaning=name_code.CodeMeaning,
+                    scheme_version=scheme_version,
                 ),
                 relationship_type=content_item.get('RelationshipType', None)
             )
