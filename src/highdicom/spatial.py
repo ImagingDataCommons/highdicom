@@ -1591,7 +1591,7 @@ def create_affine_matrix_from_components(
         )
 
     if isinstance(spacing, (float, int)):
-        spacing_arr = [spacing] * 3
+        spacing = [spacing] * 3
     elif not isinstance(spacing, (Sequence, np.ndarray)):
         raise TypeError('Argument "spacing" must be a sequence or float.')
     spacing_arr = np.array(spacing)
