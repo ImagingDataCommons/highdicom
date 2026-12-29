@@ -1313,7 +1313,7 @@ def _add_softcopy_voi_lut_attributes(
                 if hasattr(ref_im, 'SegmentSequence'):
                     nsegments = len(ref_im.SegmentSequence)
                     if not hasattr(item, 'ReferencedSegmentNumber'):
-                        ref_segs = list(range(1, nsegments))
+                        ref_segs = list(range(1, nsegments + 1))
                     for s in ref_segs:
                         if s in prev_ref_segs[uids]:
                             raise ValueError(
