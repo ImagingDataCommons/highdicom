@@ -257,6 +257,19 @@ def test_volume_from_components():
     assert vol.spacing == (2.0, 2.0, 5.0)
 
 
+@pytest.mark.parametrize('spacing', [2, 2.0])
+def test_volume_from_components_scalar_spacing(spacing):
+    vol = Volume.from_components(
+        np.zeros((10, 10, 10)),
+        position=[1, 2, 3],
+        direction=[1, 0, 0, 0, 1, 0, 0, 0, 1],
+        spacing=spacing,
+        coordinate_system="SLIDE",
+    )
+    assert vol.position == (1.0, 2.0, 3.0)
+    assert vol.spacing == (2.0, 2.0, 2.0)
+
+
 def test_volume_from_components_np_arrays():
     vol = Volume.from_components(
         np.zeros((10, 10, 10)),
