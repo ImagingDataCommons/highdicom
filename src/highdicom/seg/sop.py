@@ -1958,7 +1958,7 @@ class Segmentation(_Image):
                 remove_palette_color_values = None
 
             intermediate_dtype = (
-                _get_unsigned_dtype(self.BitsStored)
+                _get_unsigned_dtype(2 ** self.BitsStored - 1)
                 if need_remap else dtype
             )
 
