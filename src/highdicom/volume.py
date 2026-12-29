@@ -1767,7 +1767,7 @@ class _VolumeBase(ABC):
             self.frame_of_reference_uid is not None and
             other.frame_of_reference_uid is not None
         ):
-            if self.frame_of_reference_uid != self.frame_of_reference_uid:
+            if self.frame_of_reference_uid != other.frame_of_reference_uid:
                 return False
 
         if self.spatial_shape != other.spatial_shape:
