@@ -2003,7 +2003,13 @@ class Segmentation(_Image):
                             else output_bg_val
                         )
 
-                out_array = remapping[out_array]
+                try:
+                    out_array = remapping[out_array]
+                except IndexError as e:
+                    raise ValueError(
+                        'The pixel data contain a value above the highest '
+                        'described segment number.'
+                    ) from e
 
             if not combine_segments:
                 # Obscure trick to calculate one-hot. By this point, whatever

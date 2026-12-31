@@ -7054,6 +7054,20 @@ class TestSegmentationParsing:
         )
         assert np.array_equal(out[0], np.where(array == 300, 300, 0))
 
+        out = seg.get_pixels_by_source_instance(
+            source_sop_instance_uids=[ct_image.SOPInstanceUID],
+            combine_segments=True,
+            relabel=True,
+        )
+        assert np.array_equal(out[0], (array == 1) + 2 * (array == 300))
+
+        array[0, 0] = 1000
+        seg.PixelData = array.tobytes()
+        with pytest.raises(ValueError, match='highest described segment'):
+            seg.get_pixels_by_source_instance(
+                source_sop_instance_uids=[ct_image.SOPInstanceUID],
+            )
+
     def test_parsing_nonconsecutive_segment_numbers(self):
         # parsing a labelmap segmentation with non-consective segment numbers
         seg_num = 4
