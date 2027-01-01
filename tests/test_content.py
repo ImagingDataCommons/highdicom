@@ -2635,6 +2635,34 @@ class TestSegmentedPaletteColorLUT(TestCase):
 
 class TestPaletteColorLUTTransformation(TestCase):
 
+    def test_extract_from_dataset_segmented_odd_entries(self):
+        segmented_lut_data = np.array(
+            [0, 1, 10, 1, 2, 20],
+            dtype=np.uint8,
+        )
+        instance = PaletteColorLUTTransformation(
+            red_lut=SegmentedPaletteColorLUT(
+                0,
+                segmented_lut_data,
+                'red',
+            ),
+            green_lut=SegmentedPaletteColorLUT(
+                0,
+                segmented_lut_data,
+                'green',
+            ),
+            blue_lut=SegmentedPaletteColorLUT(
+                0,
+                segmented_lut_data,
+                'blue',
+            ),
+        )
+        extracted = PaletteColorLUTTransformation.extract_from_dataset(
+            instance
+        )
+        assert extracted == instance
+        assert extracted.red_lut.lut_data.tolist() == [10, 15, 20]
+
     def setUp(self):
         super().setUp()
 

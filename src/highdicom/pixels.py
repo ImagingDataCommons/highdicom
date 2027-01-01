@@ -20,6 +20,11 @@ def _parse_palette_color_lut_attributes(dataset: Dataset) -> tuple[
 
     Performs various checks that the information retrieved is valid.
 
+    Note that a padding byte, if present, is stripped from
+    non-segmented LUT data but not from segmented LUT data, since
+    whether a segmented LUT is padded cannot be determined without
+    parsing it.
+
     Parameters
     ----------
     dataset: pydicom.Dataset
@@ -67,7 +72,8 @@ def _parse_palette_color_lut_attributes(dataset: Dataset) -> tuple[
         if expected_num_bytes % 2 == 1:
             # Account for padding byte
             expected_num_bytes += 1
-            strip_final_byte = True
+            if not is_segmented:
+                strip_final_byte = True
     elif bits_per_entry == 16:
         expected_num_bytes = number_of_entries * 2
     else:
