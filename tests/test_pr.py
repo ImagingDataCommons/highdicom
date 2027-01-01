@@ -2155,6 +2155,44 @@ class TestXSoftcopyPresentationState(unittest.TestCase):
                 voi_lut_transformations=[voi_lut_0, voi_lut_1],
             )
 
+    def test_construction_with_softcopy_voi_lut_with_duplicate_segments_3(self):
+        ref_ims_0 = ReferencedImageSequence(
+            referenced_images=[self._seg],  # applies to all segments
+        )
+        voi_lut_0 = SoftcopyVOILUTTransformation(
+            window_center=1600.0,
+            window_width=2000.0,
+            referenced_images=ref_ims_0,
+        )
+        last_segment = len(self._seg.SegmentSequence)
+        ref_ims_1 = ReferencedImageSequence(
+            referenced_images=[self._seg],
+            referenced_segment_number=last_segment  # overlap with previous
+        )
+        voi_lut_1 = SoftcopyVOILUTTransformation(
+            window_center=40.0,
+            window_width=400.0,
+            referenced_images=ref_ims_1,
+        )
+        with pytest.raises(ValueError, match=f'Segment {last_segment} in'):
+            GrayscaleSoftcopyPresentationState(
+                referenced_images=[self._seg],
+                series_instance_uid=self._series_uid,
+                series_number=123,
+                sop_instance_uid=self._sop_uid,
+                instance_number=456,
+                manufacturer='Foo Corp.',
+                manufacturer_model_name='Bar, Mark 2',
+                software_versions='0.0.1',
+                device_serial_number='12345',
+                content_label='DOODLE',
+                concept_name=codes.DCM.PresentationState,
+                institution_name='MGH',
+                institutional_department_name='Radiology',
+                content_creator_name='Doe^John',
+                voi_lut_transformations=[voi_lut_0, voi_lut_1],
+            )
+
     def test_construction_with_presentation_lut_shape(self):
         gsps = GrayscaleSoftcopyPresentationState(
             referenced_images=self._ct_series,
