@@ -887,14 +887,14 @@ class _VolumeBase(ABC):
     @abstractmethod
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         pass
 
     def _prepare_getitem_index(
         self,
-        index: int | slice | tuple[int | slice],
-    ) -> tuple[tuple[slice], tuple[int, int, int], np.ndarray]:
+        index: int | slice | tuple[int | slice, ...],
+    ) -> tuple[tuple[slice, ...], tuple[int, int, int], np.ndarray]:
 
         def _check_int(val: int, dim: int) -> None:
             if (
@@ -930,6 +930,7 @@ class _VolumeBase(ABC):
                     f'size {self.spatial_shape[dim]}.'
                 )
 
+        tuple_index: tuple[slice, ...]
         if isinstance(index, int):
             # Change the index to a slice of length one so that all dimensions
             # are retained in the output array. Also make into a tuple of
@@ -2320,13 +2321,13 @@ class VolumeGeometry(_VolumeBase):
 
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         """Get a sub-volume of this volume as a new volume.
 
         Parameters
         ----------
-        index: Union[int, slice, Tuple[Union[int, slice]]]
+        index: Union[int, slice, Tuple[Union[int, slice], ...]]
             Index values. Most possibilities supported by numpy arrays are
             supported, including negative indices and different step sizes.
             Indexing with lists is not supported.
@@ -3086,13 +3087,13 @@ class Volume(_VolumeBase):
 
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         """Get a spatial sub-volume of this volume as a new volume.
 
         Parameters
         ----------
-        index: Union[int, slice, Tuple[Union[int, slice]]]
+        index: Union[int, slice, Tuple[Union[int, slice], ...]]
             Index values. Most possibilities supported by numpy arrays are
             supported, including negative indices and different step sizes.
             Indexing with lists is not supported.
