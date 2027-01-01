@@ -3317,6 +3317,14 @@ class Segmentation(_Image):
         (2, 10, 10, 20)
 
         """  # noqa: E501
+        # Disallow for TILED_FULL images
+        if self._is_tiled_full:
+            raise RuntimeError(
+                "Retrieving pixels by dimension indices is not permitted "
+                "for segmentations with DimensionOrganizationType "
+                "'TILED_FULL'."
+            )
+
         # Checks on validity of the inputs
         if segment_numbers is None:
             segment_numbers = list(self.segment_numbers)
