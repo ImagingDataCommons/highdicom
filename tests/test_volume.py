@@ -983,6 +983,22 @@ def test_match_geometry_crop_far_end(crop, pad):
     assert matched_geometry.geometry_equal(transformed)
 
 
+def test_geometry_equal_frame_of_reference():
+    def make_geometry(frame_of_reference_uid):
+        return VolumeGeometry(
+            affine=np.eye(4),
+            spatial_shape=(4, 5, 6),
+            coordinate_system="PATIENT",
+            frame_of_reference_uid=frame_of_reference_uid,
+        )
+
+    geometry = make_geometry("1.2.3")
+    assert geometry.geometry_equal(make_geometry("1.2.3"))
+    assert not geometry.geometry_equal(make_geometry("1.2.4"))
+    # An unknown frame of reference is not treated as a difference
+    assert geometry.geometry_equal(make_geometry(None))
+
+
 def test_match_geometry_failure_translation():
     vol, _ = read_multiframe_ct_volume()
 
