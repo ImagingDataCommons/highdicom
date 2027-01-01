@@ -1888,12 +1888,12 @@ def convert_affine_to_convention(
         d not in to_reference_normed for d in from_reference_normed
     ]
     permute_reference = []
-    for d, flipped in zip(to_reference_normed, flip_reference):
-        if flipped:
+    for d in to_reference_normed:
+        if d in from_reference_normed:
+            permute_reference.append(from_reference_normed.index(d))
+        else:
             d_ = PATIENT_ORIENTATION_OPPOSITES[d]
             permute_reference.append(from_reference_normed.index(d_))
-        else:
-            permute_reference.append(from_reference_normed.index(d))
 
     return _transform_affine_matrix(
         affine=affine,
