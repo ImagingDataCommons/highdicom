@@ -83,7 +83,7 @@ class Measurements(Dataset):
         item = Dataset()
         item.FloatingPointValues = stored_values.tobytes()
         if np.any(is_nan):
-            stored_indices = (np.where(~is_nan)[0] + 1).astype(np.int32)
+            stored_indices = (np.where(~is_nan)[0] + 1).astype(np.uint32)
             item.AnnotationIndexList = stored_indices.tobytes()
         self.MeasurementValuesSequence = [item]
 
@@ -145,7 +145,7 @@ class Measurements(Dataset):
         if hasattr(item, 'AnnotationIndexList'):
             stored_indices = np.frombuffer(
                 item.AnnotationIndexList or b'',
-                np.int32
+                np.uint32
             )
             # Convert from DICOM one-based to Python zero-based indexing
             stored_indices = stored_indices - 1
