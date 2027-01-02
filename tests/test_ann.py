@@ -111,7 +111,7 @@ class TestMeasurements(unittest.TestCase):
         with pytest.raises(IndexError, match='Annotation index'):
             measurements.get_values(3)
         item.AnnotationIndexList = np.array([4], np.int32).tobytes()
-        with pytest.raises(IndexError, match='annotation index'):
+        with pytest.raises(IndexError, match='Annotation index'):
             measurements.get_values(3)
 
     def test_get_values_empty_after_read(self):
