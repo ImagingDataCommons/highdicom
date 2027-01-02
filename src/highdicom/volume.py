@@ -3375,7 +3375,7 @@ class Volume(_VolumeBase):
             dim_ind = cind + 3
             try:
                 ind = self._channels[iden].index(v)
-            except IndexError as e:
+            except ValueError as e:
                 raise IndexError(
                     f"Value {v} is not found in channel {iden}."
                 ) from e

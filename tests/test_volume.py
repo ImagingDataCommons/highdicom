@@ -1629,6 +1629,12 @@ def test_multi_channels():
     assert red_channel.channel_descriptors == (optical_path_desc, )
     assert np.array_equal(red_channel.array, vol.array[:, :, :, 0, :])
 
+    with pytest.raises(
+        IndexError,
+        match='Value path9 is not found in channel OpticalPathIdentifier',
+    ):
+        vol.get_channel(OpticalPathIdentifier='path9')
+
 
 def test_match_geometry_segmentation():
     # Test that creates a segmentation from a manipulated volume and ensures
