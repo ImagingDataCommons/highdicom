@@ -2,8 +2,8 @@
 from abc import ABC, abstractmethod
 from enum import Enum
 import itertools
-from typing import cast, Union
-from collections.abc import Sequence
+from typing import cast, Protocol, Union
+from collections.abc import ItemsView, Sequence
 from pydicom.tag import BaseTag
 from typing_extensions import Self
 
@@ -251,6 +251,26 @@ RGB_COLOR_CHANNEL_DESCRIPTOR = ChannelDescriptor(
     is_custom=True,
 )
 """Descriptor used for an RGB color channel dimension."""
+
+
+class _ChannelsMapping(Protocol):
+
+    """Type of the ``channels`` parameters, satisfied by dictionaries.
+
+    The key type of ``dict`` and ``Mapping`` is invariant, such that a
+    ``dict[str, list[int]]`` is not a ``Mapping[int | str, Sequence[int]]``.
+    The key type of ``ItemsView`` is covariant, which avoids this.
+
+    """
+
+    def __len__(self) -> int:
+        ...
+
+    def items(self) -> ItemsView[
+        int | str | ChannelDescriptor,
+        Sequence[int | str | float | Enum]
+    ]:
+        ...
 
 
 class _VolumeBase(ABC):
@@ -2436,10 +2456,7 @@ class VolumeGeometry(_VolumeBase):
     def with_array(
         self,
         array: np.ndarray,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
     ) -> 'Volume':
         """Create a volume using this geometry and an array.
 
@@ -2515,10 +2532,7 @@ class Volume(_VolumeBase):
         affine: np.ndarray,
         coordinate_system: CoordinateSystemNames | str,
         frame_of_reference_uid: str | None = None,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
         from_reference_convention: (
             str |
             Sequence[str | PatientOrientationValuesBiped] |
@@ -2659,10 +2673,7 @@ class Volume(_VolumeBase):
         spacing_between_slices: float,
         coordinate_system: CoordinateSystemNames | str,
         frame_of_reference_uid: str | None = None,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
     ) -> Self:
         """Create a volume from DICOM attributes.
 
@@ -2761,10 +2772,7 @@ class Volume(_VolumeBase):
             None
         ) = None,
         frame_of_reference_uid: str | None = None,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
         from_reference_convention: (
             str |
             Sequence[str | PatientOrientationValuesBiped] |
@@ -3038,10 +3046,7 @@ class Volume(_VolumeBase):
     def with_array(
         self,
         array: np.ndarray,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
     ) -> Self:
         """Get a new volume using a different array.
 
@@ -4443,10 +4448,7 @@ class Volume(_VolumeBase):
         metatensor: 'monai.data.MetaTensor',  # noqa: F821
         coordinate_system: CoordinateSystemNames | str = 'PATIENT',
         frame_of_reference_uid: str | None = None,
-        channels: dict[
-            BaseTag | int | str | ChannelDescriptor,
-            Sequence[int | str | float | Enum]
-        ] | None = None,
+        channels: _ChannelsMapping | None = None,
         channel_dim: int | None = 0,
         unsqueeze_dim: None | int = None,
         unsqueeze_spacing: float = 1.0
