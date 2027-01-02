@@ -451,6 +451,12 @@ def test_lut_inverted_data_no_overflow(dtype, data):
         (np.uint8, 0, 4096, [0, 255], [0, 255]),
         (np.uint8, 10, 4096, [0, 10, 255], [0, 0, 245]),
         (np.int16, -1024, 65536, [-32768, 0, 32767], [0, 1024, 33791]),
+        # First mapped value lies below the array's minimum while indices
+        # still fit in the array's data type
+        (np.uint8, -1, 10, [0, 10, 255], [1, 9, 9]),
+        (np.uint16, -40000, 50000, [0, 100, 65535], [40000, 40100, 49999]),
+        (np.int16, -40000, 32767, [-32768, -10000, 0], [7232, 30000, 32766]),
+        (np.uint64, -1, 10, [0, 100, 2**64 - 1], [1, 9, 9]),
     ]
 )
 def test_apply_lut_no_overflow(
@@ -465,6 +471,83 @@ def test_apply_lut_no_overflow(
         lut_data=np.arange(number_of_entries, dtype=np.uint16),
         first_mapped_value=first_mapped_value,
     )
+    assert output.dtype == np.uint16
+    np.testing.assert_array_equal(output, expected)
+
+
+@pytest.mark.parametrize('clip', [True, False])
+@pytest.mark.parametrize('multichannel', [False, True])
+@pytest.mark.parametrize(
+    'dtype,first_mapped_value,number_of_entries,values,lut_index',
+    [
+        # Entire range of the array's data type lies above the LUT
+        (np.uint8, 300, 100, [0, 255], 0),
+        # Entire range of the array's data type lies below the LUT
+        (np.uint16, -70000, 100, [0, 65535], -1),
+    ],
+)
+def test_apply_lut_disjoint_ranges(
+    dtype,
+    first_mapped_value,
+    number_of_entries,
+    values,
+    lut_index,
+    multichannel,
+    clip,
+):
+    array = np.array(values, dtype=dtype)
+    if multichannel:
+        lut_data = np.arange(number_of_entries * 3, dtype=np.uint16)
+        lut_data = lut_data.reshape(number_of_entries, 3)
+        expected = np.broadcast_to(
+            lut_data[lut_index], array.shape + (3,)
+        ).copy()
+    else:
+        lut_data = np.arange(number_of_entries, dtype=np.uint16)
+        expected = np.full(array.shape, lut_data[lut_index])
+
+    if clip:
+        output = apply_lut(
+            array,
+            lut_data,
+            first_mapped_value=first_mapped_value,
+            clip=True,
+        )
+        assert output.dtype == np.uint16
+        assert output.flags.writeable
+        assert output.flags.c_contiguous
+        np.testing.assert_array_equal(output, expected)
+    else:
+        with pytest.raises(ValueError, match='outside the range of the LUT'):
+            apply_lut(
+                array,
+                lut_data,
+                first_mapped_value=first_mapped_value,
+                clip=False,
+            )
+
+
+@pytest.mark.parametrize(
+    'scalar,expected',
+    [
+        (np.int8(10), [0, 90, 245]),
+        (np.uint8(10), [0, 90, 245]),
+        (np.int16(10), [0, 90, 245]),
+        (np.uint16(10), [0, 90, 245]),
+        (np.int32(10), [0, 90, 245]),
+        (np.uint32(10), [0, 90, 245]),
+        (np.int64(10), [0, 90, 245]),
+        (np.uint64(10), [0, 90, 245]),
+        (np.int8(-10), [10, 110, 265]),
+        (np.int16(-10), [10, 110, 265]),
+        (np.int32(-10), [10, 110, 265]),
+        (np.int64(-10), [10, 110, 265]),
+    ],
+)
+def test_apply_lut_numpy_scalar_first_mapped_value(scalar, expected):
+    array = np.array([0, 100, 255], dtype=np.uint8)
+    lut_data = np.arange(266, dtype=np.uint16)
+    output = apply_lut(array, lut_data, first_mapped_value=scalar)
     assert output.dtype == np.uint16
     np.testing.assert_array_equal(output, expected)
 

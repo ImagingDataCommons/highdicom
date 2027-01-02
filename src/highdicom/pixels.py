@@ -696,6 +696,7 @@ def apply_lut(
         Array with LUT applied.
 
     """
+    bounds_error_msg = 'Array contains values outside the range of the LUT.'
     if array.dtype.kind not in ('i', 'u'):
         raise ValueError(
             "Array must have an integer datatype."
@@ -716,33 +717,58 @@ def apply_lut(
         # then casting(?)
         lut_data = lut_data.astype(dtype, casting='safe')
 
+    # Avoid possible overflow errors if the user passed a numpy scalar
+    # for first_mapped_value
+    first_mapped_value = int(first_mapped_value)
     last_mapped_value = first_mapped_value + len(lut_data) - 1
 
-    # Largest value left after clipping. LUT entries beyond the range of the
-    # array's data type can never be reached, so they do not require a cast
-    info = np.iinfo(array.dtype)
-    max_value = max(first_mapped_value, min(last_mapped_value, info.max))
-    max_index = max_value - first_mapped_value
-
-    if first_mapped_value < info.min or max(max_value, max_index) > info.max:
-        # The first mapped value or the indices into the LUT do not fit in the
-        # array's data type. Cast to the smallest data type that holds them and
-        # all possible values of the array
-        low = min(first_mapped_value, info.min)
-        high = max(max_value, max_index, info.max)
-        array = array.astype(
-            np.min_scalar_type(min(low, -high - 1) if low < 0 else high)
+    def _repeat_lut_data(lut_index: int) -> np.ndarray:
+        out = np.empty(
+            array.shape + lut_data.shape[1:],
+            dtype=lut_data.dtype
         )
+        out[...] = lut_data[lut_index]
+        return out
+
+    # Special case for when the entire range of values representable in the
+    # array's dtype is outside the LUT range. Without this special case, the
+    # clipping operation below will result in an overflow error
+    info = np.iinfo(array.dtype)
+    if info.max < first_mapped_value:
+        if clip:
+            return _repeat_lut_data(0)
+        else:
+            raise ValueError(bounds_error_msg)
+    elif info.min > last_mapped_value:
+        if clip:
+            return _repeat_lut_data(-1)
+        else:
+            raise ValueError(bounds_error_msg)
 
     if clip:
         # Clip because values outside the range should be mapped to the
         # first/last value
-        array = np.clip(array, first_mapped_value, max_value)
+        array = np.clip(array, first_mapped_value, last_mapped_value)
     else:
         if array.min() < first_mapped_value or array.max() > last_mapped_value:
-            raise ValueError(
-                'Array contains values outside the range of the LUT.'
-            )
+            raise ValueError(bounds_error_msg)
+
+    if first_mapped_value < 0 and (
+        first_mapped_value < info.min or len(lut_data) - 1 > info.max
+    ):
+        # With a negative first_mapped_value, subtracting first_mapped_value
+        # from array to give the indices could result in an integer overflow
+        # error. Cast to the smallest signed integer type that can accommodate
+        # both the values before the shift (beginning at first_mapped_value)
+        # and after the shift (ending at len(lut_data) - 1). This cannot occur
+        # with a positive first_mapped_value because the range is always mapped
+        # down towards zero (and the values are clipped to the input range)
+        required_type = np.min_scalar_type(
+            min(first_mapped_value, -len(lut_data))
+        )
+
+        if array.dtype != required_type:
+            array = array.astype(required_type)
 
     if first_mapped_value != 0:
         # This is a common case and the subtraction may be slow, so avoid it if
