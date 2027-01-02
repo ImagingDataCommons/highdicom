@@ -373,6 +373,17 @@ def test_with_array():
     assert new_volume.dtype == np.uint8
 
 
+@pytest.mark.parametrize('shape', [(1, 1, 1), (6, 5, 4), (4, 5), (4, 5, 7, 2)])
+def test_geometry_with_array_wrong_shape(shape):
+    geometry = VolumeGeometry(
+        affine=np.eye(4),
+        spatial_shape=(4, 5, 6),
+        coordinate_system='PATIENT',
+    )
+    with pytest.raises(ValueError, match='spatial shape of the geometry'):
+        geometry.with_array(np.zeros(shape))
+
+
 def test_volume_single_frame():
     volume, ct_series = read_ct_series_volume()
     assert isinstance(volume, Volume)

@@ -2472,6 +2472,10 @@ class VolumeGeometry(_VolumeBase):
             Volume objects using this geometry and the given array.
 
         """  # noqa: E501
+        if array.shape[:3] != self.spatial_shape:
+            raise ValueError(
+                "Array must match the spatial shape of the geometry."
+            )
         return Volume(
             array=array,
             affine=self.affine,
