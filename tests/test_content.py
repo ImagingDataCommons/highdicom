@@ -1235,6 +1235,28 @@ class TestSpecimenPreparationStep(TestCase):
         assert processing_procedure.parent_specimen_id == parent_specimen_id
         assert processing_procedure.parent_specimen_type == parent_specimen_type
 
+    def test_construction_sampling_with_issuer_from_dataset(self):
+        issuer_id = 'issuer id'
+        step = SpecimenPreparationStep(
+            specimen_id='specimen id',
+            processing_procedure=SpecimenSampling(
+                method=codes.SCT.BlockSectioning,
+                parent_specimen_id='parent specimen id',
+                parent_specimen_type=codes.SCT.GrossSpecimen,
+                issuer_of_parent_specimen_id=IssuerOfIdentifier(issuer_id)
+            )
+        )
+        dataset_reread = write_and_read_dataset(step)
+        instance = SpecimenPreparationStep.from_dataset(dataset_reread)
+        processing_procedure = instance.processing_procedure
+        assert isinstance(processing_procedure, SpecimenSampling)
+        assert processing_procedure == step.processing_procedure
+        issuer_items = processing_procedure.find(
+            codes.DCM.IssuerOfParentSpecimenIdentifier
+        )
+        assert len(issuer_items) == 1
+        assert issuer_items[0].value == issuer_id
+
     def test_construction_staining(self):
         specimen_id = 'specimen id'
         processing_type = codes.SCT.Staining
@@ -3083,6 +3105,16 @@ class TestSpecimenDescription(TestCase):
         assert (
             instance.primary_anatomic_structures == primary_anatomic_structures
         )
+
+    def test_construction_from_slide_image(self):
+        image = dcmread('data/test_files/sm_image.dcm')
+        instance = SpecimenDescription.from_dataset(
+            image.SpecimenDescriptionSequence[0]
+        )
+        assert len(instance.specimen_preparation_steps) == 3
+        procedure = instance.specimen_preparation_steps[0].processing_procedure
+        assert isinstance(procedure, SpecimenSampling)
+        assert procedure.parent_specimen_id == 'S19-1'
 
 
 class TestIssuerOfIdentifier(TestCase):

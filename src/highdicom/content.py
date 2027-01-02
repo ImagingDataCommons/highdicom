@@ -1516,7 +1516,9 @@ class SpecimenPreparationStep(Dataset):
                 codes.DCM.IssuerOfParentSpecimenIdentifier
             )
             if len(issuer_of_parent_specimen_type_items) > 0:
-                issuer = issuer_of_parent_specimen_type_items[0].value
+                issuer = IssuerOfIdentifier(
+                    issuer_of_parent_specimen_type_items[0].value
+                )
             else:
                 issuer = None
             instance._processing_procedure = SpecimenSampling(
