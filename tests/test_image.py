@@ -1,5 +1,7 @@
 """Tests for the highdicom.image module."""
+from copy import deepcopy
 from io import BytesIO
+import itertools
 from pathlib import Path
 from pydicom.filebase import DicomBytesIO
 from pydicom.data import get_testdata_file, get_testdata_files
@@ -1427,6 +1429,123 @@ def test_get_total_pixel_matrix_subvolumes():
     )
     assert np.array_equal(sub_volume.array, sub_tpm[None])
     assert np.array_equal(sub_volume.affine, volume[:, 24:34, 14:34].affine)
+
+
+@pytest.fixture
+def tiled_seg_with_references():
+    """Tiled segmentation in which one frame has two source frames.
+
+    Frame 6 is derived from source frame 2 and, without preserved spatial
+    locations, from source frame 3. Every other frame has one source frame.
+
+    """
+    ds = pydicom.dcmread('data/test_files/seg_image_sm_control.dcm')
+    derivation_item = (
+        ds.PerFrameFunctionalGroupsSequence[5].DerivationImageSequence[0]
+    )
+    extra_source_item = deepcopy(derivation_item.SourceImageSequence[0])
+    assert extra_source_item.ReferencedFrameNumber == 2
+    extra_source_item.ReferencedFrameNumber = 3
+    extra_source_item.SpatialLocationsPreserved = 'NO'
+    derivation_item.SourceImageSequence.append(extra_source_item)
+    return Image.from_dataset(ds)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_normalize_dimension_queries_mixed_keys(
+    tiled_seg_with_references,
+    reverse,
+):
+    # A dimension index before a special key should not affect the special key
+    im = tiled_seg_with_references
+    uid = im.get_source_image_uids()[0][-1]
+    queries = [
+        ('RowPositionInTotalImagePixelMatrix', 11),
+        ('ReferencedSOPInstanceUID', uid),
+    ]
+    if reverse:
+        queries.reverse()
+
+    normalized = im._normalize_dimension_queries(
+        dict(queries),
+        use_indices=False,
+        multiple_values=False,
+    )
+    assert normalized == {
+        ('FrameLUT', 'RowPositionInTotalImagePixelMatrix'): 11,
+        ('FrameReferenceLUT', 'ReferencedSOPInstanceUID'): uid,
+    }
+
+
+@pytest.mark.parametrize(
+    'filters,expected_frames',
+    [
+        # Frame 6 has two matching references but should be found only once
+        ({}, set(range(20))),
+        ({'ReferencedFrameNumber': 2}, {5}),
+        ({'ReferencedFrameNumber': 3}, {5}),
+        # Both filters must match the same reference
+        (
+            {'ReferencedFrameNumber': 3, 'SpatialLocationsPreserved': 'YES'},
+            set(),
+        ),
+        ({'ReferencedSegmentNumber': 19}, {17, 18}),
+    ]
+)
+def test_filter_by_frame_references(
+    tiled_seg_with_references,
+    filters,
+    expected_frames,
+):
+    im = tiled_seg_with_references
+    uid = im.get_source_image_uids()[0][-1]
+    filters = {**filters, 'ReferencedSOPInstanceUID': uid}
+
+    with im._iterate_indices_for_tiled_region(
+        filters=filters,
+        allow_missing_combinations=True,
+    ) as (indices, _):
+        tiled_frames = [ind[0] for ind in indices]
+
+    rows, columns = zip(*itertools.product(range(1, 50, 10), repeat=2))
+    with im._iterate_indices_for_stack(
+        stack_indices={
+            'RowPositionInTotalImagePixelMatrix': rows,
+            'ColumnPositionInTotalImagePixelMatrix': columns,
+        },
+        filters=filters,
+        allow_missing_values=True,
+    ) as indices:
+        stack_frames = [ind[0] for ind in indices]
+
+    for frames in [tiled_frames, stack_frames]:
+        assert len(frames) == len(expected_frames)
+        assert set(frames) == expected_frames
+
+
+def test_filter_and_index_by_frame_references(tiled_seg_with_references):
+    # Source frame 3 is indexed, so the filter should apply to the reference to
+    # that source frame and not to the other reference of the same frame
+    im = tiled_seg_with_references
+    for spatial_locations_preserved, expected_frames in [
+        ('NO', [5]),
+        ('YES', []),
+    ]:
+        filters = {'SpatialLocationsPreserved': spatial_locations_preserved}
+
+        with im._iterate_indices_for_tiled_region(
+            channel_indices=[{'ReferencedFrameNumber': [3]}],
+            filters=filters,
+            allow_missing_combinations=True,
+        ) as (indices, _):
+            assert [ind[0] for ind in indices] == expected_frames
+
+        with im._iterate_indices_for_stack(
+            stack_indices={'ReferencedFrameNumber': [3]},
+            filters=filters,
+            allow_missing_combinations=True,
+        ) as indices:
+            assert [ind[0] for ind in indices] == expected_frames
 
 
 def test_get_volume_multiframe_ct_subvolumes():
