@@ -3604,22 +3604,21 @@ class Volume(_VolumeBase):
                     )
 
         to_squeeze = []
-        new_channel_idens = []
         for iden in channel_descriptors:
             cind = self.channel_descriptors.index(iden)
             if self.channel_shape[cind] == 1:
                 to_squeeze.append(cind + 3)
-            else:
-                if raise_error:
-                    raise RuntimeError(
-                        f'Volume has channels along the dimension {iden} and '
-                        'cannot be squeezed.'
-                    )
-                new_channel_idens.append(iden)
+            elif raise_error:
+                raise RuntimeError(
+                    f'Volume has channels along the dimension {iden} and '
+                    'cannot be squeezed.'
+                )
 
         array = self.array.squeeze(tuple(to_squeeze))
         new_channels = {
-            iden: self._channels[iden] for iden in new_channel_idens
+            iden: self._channels[iden]
+            for cind, iden in enumerate(self.channel_descriptors)
+            if cind + 3 not in to_squeeze
         }
 
         return self.with_array(array, channels=new_channels)

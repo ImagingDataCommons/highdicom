@@ -1617,6 +1617,20 @@ def test_multi_channels():
     assert squeezed.channel_descriptors == (RGB_COLOR_CHANNEL_DESCRIPTOR, )
     assert np.array_equal(squeezed.array, vol.array[:, :, :, :, 1])
 
+    # Squeezing a named channel should leave the other channels in place
+    squeezed = path2.squeeze_channel([optical_path_desc])
+    assert squeezed.channel_shape == (3, )
+    assert squeezed.number_of_channel_dimensions == 1
+    assert squeezed.channel_descriptors == (RGB_COLOR_CHANNEL_DESCRIPTOR, )
+    assert np.array_equal(squeezed.array, vol.array[:, :, :, :, 1])
+
+    msg = (
+        "Volume has channels along the dimension RGBColorChannel "
+        "and cannot be squeezed."
+    )
+    with pytest.raises(RuntimeError, match=msg):
+        path2.squeeze_channel([RGB_COLOR_CHANNEL_DESCRIPTOR])
+
     red_channel = vol.get_channel(RGBColorChannel='R')
     assert red_channel.channel_shape == (4, )
     assert red_channel.number_of_channel_dimensions == 1
