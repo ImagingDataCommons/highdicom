@@ -1589,6 +1589,7 @@ class DeviceObserverIdentifyingAttributes(Template):
             ('serial_number', codes.DCM.DeviceObserverSerialNumber),
             ('physical_location',
              codes.DCM.DeviceObserverPhysicalLocationDuringObservation),
+            ('role_in_procedure', codes.DCM.DeviceRoleInProcedure),
         ]
         kwargs = {}
         for dataset in sequence:

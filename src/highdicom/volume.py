@@ -536,7 +536,7 @@ class _VolumeBase(ABC):
 
         Parameters
         ----------
-        plane_number: int
+        plane_index: int
             Zero-based plane index (down the first dimension of the array).
 
         Returns
@@ -887,14 +887,14 @@ class _VolumeBase(ABC):
     @abstractmethod
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         pass
 
     def _prepare_getitem_index(
         self,
-        index: int | slice | tuple[int | slice],
-    ) -> tuple[tuple[slice], tuple[int, int, int], np.ndarray]:
+        index: int | slice | tuple[int | slice, ...],
+    ) -> tuple[tuple[slice, ...], tuple[int, int, int], np.ndarray]:
 
         def _check_int(val: int, dim: int) -> None:
             if (
@@ -930,6 +930,7 @@ class _VolumeBase(ABC):
                     f'size {self.spatial_shape[dim]}.'
                 )
 
+        tuple_index: tuple[slice, ...]
         if isinstance(index, int):
             # Change the index to a slice of length one so that all dimensions
             # are retained in the output array. Also make into a tuple of
@@ -1767,7 +1768,7 @@ class _VolumeBase(ABC):
             self.frame_of_reference_uid is not None and
             other.frame_of_reference_uid is not None
         ):
-            if self.frame_of_reference_uid != self.frame_of_reference_uid:
+            if self.frame_of_reference_uid != other.frame_of_reference_uid:
                 return False
 
         if self.spatial_shape != other.spatial_shape:
@@ -2193,8 +2194,9 @@ class VolumeGeometry(_VolumeBase):
 
         Parameters
         ----------
-        array: numpy.ndarray
-            Three dimensional array of voxel data.
+        spatial_shape: Sequence[int]
+            Number of voxels in the (implied) volume along the three spatial
+            dimensions.
         spacing: Sequence[float]
             Spacing between pixel centers in the the frame of reference
             coordinate system along each of the dimensions of the array. Should
@@ -2319,13 +2321,13 @@ class VolumeGeometry(_VolumeBase):
 
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         """Get a sub-volume of this volume as a new volume.
 
         Parameters
         ----------
-        index: Union[int, slice, Tuple[Union[int, slice]]]
+        index: Union[int, slice, Tuple[Union[int, slice], ...]]
             Index values. Most possibilities supported by numpy arrays are
             supported, including negative indices and different step sizes.
             Indexing with lists is not supported.
@@ -2470,6 +2472,10 @@ class VolumeGeometry(_VolumeBase):
             Volume objects using this geometry and the given array.
 
         """  # noqa: E501
+        if array.shape[:3] != self.spatial_shape:
+            raise ValueError(
+                "Array must match the spatial shape of the geometry."
+            )
         return Volume(
             array=array,
             affine=self.affine,
@@ -3085,13 +3091,13 @@ class Volume(_VolumeBase):
 
     def __getitem__(
         self,
-        index: int | slice | tuple[int | slice],
+        index: int | slice | tuple[int | slice, ...],
     ) -> Self:
         """Get a spatial sub-volume of this volume as a new volume.
 
         Parameters
         ----------
-        index: Union[int, slice, Tuple[Union[int, slice]]]
+        index: Union[int, slice, Tuple[Union[int, slice], ...]]
             Index values. Most possibilities supported by numpy arrays are
             supported, including negative indices and different step sizes.
             Indexing with lists is not supported.
@@ -3369,7 +3375,7 @@ class Volume(_VolumeBase):
             dim_ind = cind + 3
             try:
                 ind = self._channels[iden].index(v)
-            except IndexError as e:
+            except ValueError as e:
                 raise IndexError(
                     f"Value {v} is not found in channel {iden}."
                 ) from e
@@ -4675,10 +4681,10 @@ class VolumeToVolumeTransformer:
             if not input_is_int:
                 output_indices = output_indices.astype(indices.dtype)
 
-        if self._check_bounds:
+        if self._check_bounds and output_indices.size > 0:
             bounds_fail = False
-            min_indices = np.min(output_indices, axis=1)
-            max_indices = np.max(output_indices, axis=1)
+            min_indices = np.min(output_indices, axis=0)
+            max_indices = np.max(output_indices, axis=0)
 
             for shape, min_ind, max_ind in zip(
                 self._output_shape,

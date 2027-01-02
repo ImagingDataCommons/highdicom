@@ -257,6 +257,19 @@ def test_volume_from_components():
     assert vol.spacing == (2.0, 2.0, 5.0)
 
 
+@pytest.mark.parametrize('spacing', [2, 2.0])
+def test_volume_from_components_scalar_spacing(spacing):
+    vol = Volume.from_components(
+        np.zeros((10, 10, 10)),
+        position=[1, 2, 3],
+        direction=[1, 0, 0, 0, 1, 0, 0, 0, 1],
+        spacing=spacing,
+        coordinate_system="SLIDE",
+    )
+    assert vol.position == (1.0, 2.0, 3.0)
+    assert vol.spacing == (2.0, 2.0, 2.0)
+
+
 def test_volume_from_components_np_arrays():
     vol = Volume.from_components(
         np.zeros((10, 10, 10)),
@@ -358,6 +371,17 @@ def test_with_array():
     assert np.array_equal(volume.affine, new_volume.affine)
     assert volume.affine is not new_volume.affine
     assert new_volume.dtype == np.uint8
+
+
+@pytest.mark.parametrize('shape', [(1, 1, 1), (6, 5, 4), (4, 5), (4, 5, 7, 2)])
+def test_geometry_with_array_wrong_shape(shape):
+    geometry = VolumeGeometry(
+        affine=np.eye(4),
+        spatial_shape=(4, 5, 6),
+        coordinate_system='PATIENT',
+    )
+    with pytest.raises(ValueError, match='spatial shape of the geometry'):
+        geometry.with_array(np.zeros(shape))
 
 
 def test_volume_single_frame():
@@ -761,7 +785,7 @@ def test_volume_transformer():
         ]
     )
 
-    geometry2 = geometry[1:11, 5:15, 8:18]
+    geometry2 = geometry[1:11, 5:15, 8:24]
 
     for round_output in [False, True]:
         for check_bounds in [False, True]:
@@ -785,7 +809,7 @@ def test_volume_transformer():
         check_bounds=True,
     )
     out_of_bounds_indices = np.array([[31, 0, 0]])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Bounds check failed"):
         transformer(out_of_bounds_indices)
 
     expected = np.array(
@@ -814,12 +838,17 @@ def test_volume_transformer():
         check_bounds=True,
     )
     for oob_indices in [
-        [0, 5, 8],
-        [0, 0, 1],
-        [11, 5, 8],
+        [[0, 5, 8]],
+        [[0, 0, 1]],
+        [[11, 5, 8]],
+        [[1, 5, 8], [1, 5, 9], [1, 5, 10], [0, 5, 8]],
     ]:
-        with pytest.raises(ValueError):
-            transformer(np.array([oob_indices]))
+        with pytest.raises(ValueError, match="Bounds check failed"):
+            transformer(np.array(oob_indices))
+
+    # Index 15 is valid along the third axis but exceeds the first axis.
+    assert np.array_equal(transformer(np.array([[1, 5, 23]])), [[0, 0, 15]])
+    assert transformer(np.empty((0, 3))).shape == (0, 3)
 
     geometry3 = geometry2.permute_spatial_axes([2, 1, 0])
     expected = np.array(
@@ -963,6 +992,22 @@ def test_match_geometry_crop_far_end(crop, pad):
         transformed.get_geometry()
     )
     assert matched_geometry.geometry_equal(transformed)
+
+
+def test_geometry_equal_frame_of_reference():
+    def make_geometry(frame_of_reference_uid):
+        return VolumeGeometry(
+            affine=np.eye(4),
+            spatial_shape=(4, 5, 6),
+            coordinate_system="PATIENT",
+            frame_of_reference_uid=frame_of_reference_uid,
+        )
+
+    geometry = make_geometry("1.2.3")
+    assert geometry.geometry_equal(make_geometry("1.2.3"))
+    assert not geometry.geometry_equal(make_geometry("1.2.4"))
+    # An unknown frame of reference is not treated as a difference
+    assert geometry.geometry_equal(make_geometry(None))
 
 
 def test_match_geometry_failure_translation():
@@ -1583,6 +1628,12 @@ def test_multi_channels():
     assert red_channel.number_of_channel_dimensions == 1
     assert red_channel.channel_descriptors == (optical_path_desc, )
     assert np.array_equal(red_channel.array, vol.array[:, :, :, 0, :])
+
+    with pytest.raises(
+        IndexError,
+        match='Value path9 is not found in channel OpticalPathIdentifier',
+    ):
+        vol.get_channel(OpticalPathIdentifier='path9')
 
 
 def test_match_geometry_segmentation():

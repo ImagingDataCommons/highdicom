@@ -1,3 +1,4 @@
+import itertools
 from pathlib import Path
 import numpy as np
 import pydicom
@@ -15,6 +16,7 @@ from highdicom.spatial import (
     _is_matrix_orthogonal,
     _normalize_patient_orientation,
     _transform_affine_matrix,
+    convert_affine_to_convention,
     create_rotation_matrix,
     get_closest_patient_orientation,
     get_series_volume_positions,
@@ -22,6 +24,20 @@ from highdicom.spatial import (
     is_tiled_image,
     rotation_for_patient_orientation,
 )
+
+# Opposite of each patient direction, defined here rather than imported so
+# that the expected result below is derived independently of the implementation.
+_OPPOSITE_DIRECTIONS = {
+    'R': 'L', 'L': 'R', 'A': 'P', 'P': 'A', 'H': 'F', 'F': 'H',
+}
+
+# All 48 valid patient reference conventions: one direction from each of the
+# three anatomical axis pairs, in any order.
+_ALL_PATIENT_CONVENTIONS = sorted({
+    ''.join(permutation)
+    for combination in itertools.product('RL', 'AP', 'HF')
+    for permutation in itertools.permutations(combination)
+})
 
 
 @pytest.mark.parametrize(
@@ -1334,3 +1350,47 @@ def test_transform_affine_matrix():
         ]
     )
     assert np.array_equal(transformed, expected)
+
+
+@pytest.mark.parametrize('to_convention', _ALL_PATIENT_CONVENTIONS)
+def test_convert_affine_to_convention_all_pairs(to_convention):
+    """Conversion should work from every valid convention to every other.
+
+    A convention may list the three directions in any order, so all 48 are
+    valid both as a source and as a target. The expected transform is derived
+    here independently of the implementation: world axis i of the output is
+    plus or minus the source row holding the same anatomical axis.
+    """
+    affine = np.array([
+        [0.7, 0.0, 0.0, 10.0],
+        [0.0, 0.0, -0.8, 20.0],
+        [0.0, 0.9, 0.0, 30.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    indices = np.array(
+        [[0, 0, 0, 1], [1, 2, 3, 1], [2, 0, 1, 1], [0, 3, 2, 1]],
+        dtype=float,
+    ).T
+
+    for from_convention in _ALL_PATIENT_CONVENTIONS:
+        expected_transform = np.zeros((3, 3))
+        for i, direction in enumerate(to_convention):
+            if direction in from_convention:
+                column = from_convention.index(direction)
+                expected_transform[i, column] = 1.0
+            else:
+                column = from_convention.index(
+                    _OPPOSITE_DIRECTIONS[direction]
+                )
+                expected_transform[i, column] = -1.0
+
+        converted = convert_affine_to_convention(
+            affine,
+            from_reference_convention=from_convention,
+            to_reference_convention=to_convention,
+        )
+
+        expected = expected_transform @ (affine @ indices)[:3]
+        assert np.allclose(
+            (converted @ indices)[:3], expected
+        ), f'{from_convention} to {to_convention}'

@@ -2231,6 +2231,65 @@ class TestPersonObserverIdentifyingAttributes(unittest.TestCase):
             )
 
 
+class TestDeviceObserverIdentifyingAttributes(unittest.TestCase):
+
+    def setUp(self):
+        super().setUp()
+        self._uid = generate_uid()
+        self._name = 'Device'
+        self._manufacturer_name = 'Manufacturer'
+        self._model_name = 'Model'
+        self._serial_number = '1234'
+        self._physical_location = 'Room 1'
+        self._role_in_procedure = codes.cid7445.Recording
+        self._attributes = DeviceObserverIdentifyingAttributes(
+            uid=self._uid,
+            name=self._name,
+            manufacturer_name=self._manufacturer_name,
+            model_name=self._model_name,
+            serial_number=self._serial_number,
+            physical_location=self._physical_location,
+            role_in_procedure=self._role_in_procedure
+        )
+
+    def test_construction_all(self):
+        seq = self._attributes
+        assert len(seq) == 7
+        assert seq[0].UID == self._uid
+        assert seq[1].TextValue == self._name
+        assert seq[2].TextValue == self._manufacturer_name
+        assert seq[3].TextValue == self._model_name
+        assert seq[4].TextValue == self._serial_number
+        assert seq[5].TextValue == self._physical_location
+        assert seq[6].ConceptCodeSequence[0] == self._role_in_procedure
+
+    def test_from_sequence(self):
+        raw_seq = DicomSequence(
+            [Dataset.from_json(ds.to_json()) for ds in self._attributes]
+        )
+        seq = DeviceObserverIdentifyingAttributes.from_sequence(raw_seq)
+        assert isinstance(seq, DeviceObserverIdentifyingAttributes)
+        assert len(seq) == 7
+        assert seq.uid == self._uid
+        assert seq.name == self._name
+        assert seq.manufacturer_name == self._manufacturer_name
+        assert seq.model_name == self._model_name
+        assert seq.serial_number == self._serial_number
+        assert seq.physical_location == self._physical_location
+        assert seq[6].name == codes.DCM.DeviceRoleInProcedure
+        assert seq[6].value == self._role_in_procedure
+
+    def test_observer_context_attributes(self):
+        context = ObserverContext(
+            observer_type=codes.cid270.Device,
+            observer_identifying_attributes=self._attributes
+        )
+        seq = context.observer_identifying_attributes
+        assert len(seq) == 7
+        assert seq[6].name == codes.DCM.DeviceRoleInProcedure
+        assert seq[6].value == self._role_in_procedure
+
+
 class TestFindingSiteOptional(unittest.TestCase):
 
     def setUp(self):

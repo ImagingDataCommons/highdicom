@@ -3216,6 +3216,17 @@ class TestSegmentation:
         assert not hasattr(instance, 'DimensionIndexSequence')
         assert hasattr(instance, 'DimensionOrganizationSequence')
 
+        msg = (
+            "Retrieving pixels by dimension indices is not permitted "
+            "for segmentations with DimensionOrganizationType "
+            "'TILED_FULL'."
+        )
+        with pytest.raises(RuntimeError, match=msg):
+            instance.get_pixels_by_dimension_index_values(
+                [1],
+                [0x0048_021F]
+            )
+
     def test_construction_tiled_full_labelmap(self):
         instance = Segmentation(
             [self._sm_image],
@@ -3237,6 +3248,17 @@ class TestSegmentation:
         assert not hasattr(instance, "PerFrameFunctionalGroupsSequence")
         assert not hasattr(instance, 'DimensionIndexSequence')
         assert hasattr(instance, 'DimensionOrganizationSequence')
+
+        msg = (
+            "Retrieving pixels by dimension indices is not permitted "
+            "for segmentations with DimensionOrganizationType "
+            "'TILED_FULL'."
+        )
+        with pytest.raises(RuntimeError, match=msg):
+            instance.get_pixels_by_dimension_index_values(
+                [1],
+                [0x0048_021F]
+            )
 
     def test_construction_further_source_images(self):
         # Further source images that are aligned
@@ -5246,6 +5268,7 @@ class TestSegmentationParsing:
         assert self._sm_control_seg.segmentation_fractional_type is None
         assert self._sm_control_seg.number_of_segments == 20
         assert self._sm_control_seg.segment_numbers == list(range(1, 21))
+        assert self._sm_control_labelmap_seg.number_of_segments == 20
 
         assert len(self._sm_control_seg.segmented_property_categories) == 1
         seg_category = self._sm_control_seg.segmented_property_categories[0]

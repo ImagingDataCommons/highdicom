@@ -31,9 +31,8 @@ from highdicom.enum import (
 )
 from highdicom.pixels import (
     _check_rescale_dtype,
-    _expand_segmented_lut,
+    _parse_segmented_lut,
     _get_combined_palette_color_lut,
-    _get_expanded_lut_length,
     _parse_palette_color_lut_attributes,
     _select_voi_lut,
     _select_voi_window_center_width,
@@ -2187,7 +2186,10 @@ class LUT(Dataset):
 
         """
         lut_data = self.lut_data
-        return lut_data.min() + lut_data.max() - lut_data
+        # Subtract first so that intermediate values stay within the range of
+        # the original (unsigned) data type: adding min and max first may
+        # overflow
+        return (lut_data.max() - lut_data) + lut_data.min()
 
     def apply(
         self,
@@ -2198,7 +2200,7 @@ class LUT(Dataset):
 
         Parameters
         ----------
-        apply: numpy.ndarray
+        array: numpy.ndarray
             Pixel array to which the LUT should be applied. Can be of any shape
             but must have an integer datatype.
         dtype: Union[type, str, numpy.dtype, None], optional
@@ -2484,7 +2486,7 @@ class VOILUTTransformation(Dataset):
 
         Parameters
         ----------
-        apply: numpy.ndarray
+        array: numpy.ndarray
             Pixel array to which the transformation should be applied. Can be
             of any shape but must have an integer datatype if the
             transformation uses a LUT.
@@ -2687,7 +2689,7 @@ class ModalityLUTTransformation(Dataset):
 
         Parameters
         ----------
-        apply: numpy.ndarray
+        array: numpy.ndarray
             Pixel array to which the transformation should be applied. Can be
             of any shape but must have an integer datatype if the
             transformation uses a LUT.
@@ -2978,7 +2980,7 @@ class PaletteColorLUT(Dataset):
 
         Parameters
         ----------
-        apply: numpy.ndarray
+        array: numpy.ndarray
             Pixel array to which the LUT should be applied. Can be of any shape
             but must have an integer datatype.
         dtype: Union[type, str, numpy.dtype, None], optional
@@ -3103,17 +3105,8 @@ class SegmentedPaletteColorLUT(Dataset):
                 'Argument "segmented_lut_data" must be an array with a '
                 'single dimension.'
             )
-        len_data = segmented_lut_data.size
-        if len_data == 0:
+        if segmented_lut_data.size == 0:
             raise ValueError('Argument "segmented_lut_data" must not be empty.')
-        if len_data > 2 ** bits_per_entry:
-            raise ValueError(
-                'Length of argument "segmented_lut_data" must be no greater '
-                'than 2^16 elements.'
-            )
-        elif len_data == 2 ** bits_per_entry:
-            # Per the standard, this is recorded as 0
-            len_data = 0
 
         if color.lower() not in ('red', 'green', 'blue'):
             raise ValueError(
@@ -3129,8 +3122,11 @@ class SegmentedPaletteColorLUT(Dataset):
             segmented_lut_data.tobytes()
         )
 
-        len_data = _get_expanded_lut_length(segmented_lut_data)
+        # Validates the data and checks that the expanded length is in the
+        # range [1, 2^16]
+        len_data, _ = _parse_segmented_lut(segmented_lut_data, expand=False)
         if len_data == 2 ** 16:
+            # Per the standard, this is recorded as 0
             number_of_entries = 0
         else:
             number_of_entries = len_data
@@ -3156,7 +3152,11 @@ class SegmentedPaletteColorLUT(Dataset):
     @property
     def lut_data(self) -> np.ndarray:
         """numpy.ndarray: expanded lookup table data"""
-        return _expand_segmented_lut(self.segmented_lut_data)
+        _, lut_data = _parse_segmented_lut(
+            self.segmented_lut_data,
+            expand=True,
+        )
+        return lut_data
 
     @property
     def number_of_entries(self) -> int:
@@ -3196,7 +3196,7 @@ class SegmentedPaletteColorLUT(Dataset):
 
         Parameters
         ----------
-        apply: numpy.ndarray
+        array: numpy.ndarray
             Pixel array to which the LUT should be applied. Can be of any shape
             but must have an integer datatype.
         dtype: Union[type, str, numpy.dtype, None], optional

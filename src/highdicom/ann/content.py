@@ -53,8 +53,9 @@ class Measurements(Dataset):
         values: numpy.ndarray
             One-dimensional array of floating-point values. Some values may be
             NaN (``numpy.nan``) if no measurement is available for a given
-            annotation. Values must be sorted such that the *n*-th value
-            represents the measurement for the *n*-th annotation.
+            annotation, but at least one value must not be NaN. Values must be
+            sorted such that the *n*-th value represents the measurement for
+            the *n*-th annotation.
         unit: Union[highdicom.sr.CodedConcept, pydicom.sr.coding.Code], optional
             Coded units of measurement (see :dcm:`CID 7181 <part16/sect_CID_7181.html>`
             "Abstract Multi-dimensional Image Model Component Units")
@@ -71,6 +72,13 @@ class Measurements(Dataset):
         self.MeasurementUnitsCodeSequence = [unit]
 
         is_nan = np.isnan(values)
+        if np.all(is_nan):
+            # Floating Point Values is a Type 1 attribute, so there must be
+            # at least one value to store.
+            raise ValueError(
+                'Argument "values" must contain at least one value that is '
+                'not NaN.'
+            )
         stored_values = np.array(values[~is_nan], np.float32)
         item = Dataset()
         item.FloatingPointValues = stored_values.tobytes()
@@ -114,9 +122,31 @@ class Measurements(Dataset):
         item = self.MeasurementValuesSequence[0]
         values = np.zeros((number_of_annotations, ), np.float32)
         values[:] = np.float32(np.nan)
-        stored_values = np.frombuffer(item.FloatingPointValues, np.float32)
+        if not item.FloatingPointValues:
+            # Floating Point Values is a Type 1 attribute, so a file in which
+            # it is empty is not standard-compliant. Highdicom 0.29.1 and
+            # earlier wrote such files for a measurement that was missing for
+            # every annotation (pydicom reads the empty value as None).
+            warnings.warn(
+                'The Floating Point Values of the measurement are empty, so '
+                'this file is not standard-compliant. It may have been '
+                'created with highdicom 0.29.1 or earlier. Consider '
+                're-creating the file and omitting the measurements. For '
+                'more information visit '
+                'https://highdicom.readthedocs.io/en/latest/release_notes.html'
+                '#empty-annotation-measurements',
+                UserWarning,
+                stacklevel=2,
+            )
+        stored_values = np.frombuffer(
+            item.FloatingPointValues or b'',
+            np.float32
+        )
         if hasattr(item, 'AnnotationIndexList'):
-            stored_indices = np.frombuffer(item.AnnotationIndexList, np.int32)
+            stored_indices = np.frombuffer(
+                item.AnnotationIndexList or b'',
+                np.int32
+            )
             # Convert from DICOM one-based to Python zero-based indexing
             stored_indices = stored_indices - 1
         else:
@@ -255,7 +285,16 @@ class AnnotationGroup(Dataset):
         graphic_data: Sequence[numpy.ndarray]
             Array of ordered spatial coordinates, where each row of an array
             represents a (Column,Row) coordinate pair or (X,Y,Z) coordinate
-            triplet.
+            triplet. Arrays may have an integer data type or data type
+            ``numpy.float16``, ``numpy.float32``, or ``numpy.float64``.
+            Coordinates of type ``numpy.float32`` and ``numpy.float64`` are
+            stored without conversion as 32-bit and 64-bit floating-point
+            numbers, respectively. Integer and ``numpy.float16`` coordinates
+            are stored as 32-bit floating-point numbers, so integers with a
+            magnitude above 2^24 may be rounded. A ``TypeError`` is raised for
+            any other data type, including ``numpy.longdouble`` where it has
+            more than 64 bits. If the arrays have different data types, the
+            data type that results from concatenating them is used.
         algorithm_type: Union[str, highdicom.ann.AnnotationGroupGenerationTypeValues]
             Type of algorithm that was used to generate the annotation
         algorithm_identification: Union[highdicom.AlgorithmIdentificationSequence, None], optional
@@ -407,8 +446,20 @@ class AnnotationGroup(Dataset):
                 'same dimensions.'
             ) from e
 
-        if coordinates.dtype.kind in ('u', 'i'):
+        # Coordinates can only be stored as 32-bit or 64-bit floating-point
+        # numbers.
+        if (
+            coordinates.dtype.kind in ('u', 'i') or
+            coordinates.dtype == np.float16
+        ):
             coordinates = coordinates.astype(np.float32)
+        elif coordinates.dtype not in (np.float32, np.float64):
+            raise TypeError(
+                'Items of argument "graphic_data" must be arrays of integers '
+                'or of 16-bit, 32-bit, or 64-bit floating-point numbers. Got '
+                f'data type "{coordinates.dtype}". Convert the arrays to a '
+                'supported data type first.'
+            )
 
         if coordinates.ndim != 2:
             raise ValueError(

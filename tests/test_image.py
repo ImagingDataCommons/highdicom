@@ -13,6 +13,7 @@ import re
 
 from highdicom import (
     Image,
+    LUT,
     Volume,
     imread,
 )
@@ -154,6 +155,35 @@ def test_pickle():
     # Check that the database has been successfully restored in the
     # deserialization process
     assert not unpickled.are_dimension_indices_unique([ptr])
+
+
+def test_single_frame_source_image_uids(caplog):
+    # A source image of a single frame image that is listed in the
+    # Referenced Series Sequence should not be reported as missing
+    ct = pydicom.dcmread(get_testdata_file('CT_small.dcm'))
+    source_sop_uid = UID()
+    source_series_uid = UID()
+
+    source_item = pydicom.Dataset()
+    source_item.ReferencedSOPClassUID = ct.SOPClassUID
+    source_item.ReferencedSOPInstanceUID = source_sop_uid
+    ct.SourceImageSequence = [source_item]
+
+    ref_instance = pydicom.Dataset()
+    ref_instance.ReferencedSOPClassUID = ct.SOPClassUID
+    ref_instance.ReferencedSOPInstanceUID = source_sop_uid
+    ref_series = pydicom.Dataset()
+    ref_series.SeriesInstanceUID = source_series_uid
+    ref_series.ReferencedInstanceSequence = [ref_instance]
+    ct.ReferencedSeriesSequence = [ref_series]
+
+    image = Image.from_dataset(ct)
+
+    with caplog.at_level('WARNING', logger='highdicom.image'):
+        uids = image.get_source_image_uids()
+
+    assert uids == [(ct.StudyInstanceUID, source_series_uid, source_sop_uid)]
+    assert len(caplog.records) == 0
 
 
 def test_combined_transform_ect_rwvm():
@@ -648,6 +678,47 @@ def test_combined_transform_multiple_vois():
         )
 
 
+@pytest.mark.parametrize(
+    'voi_lut_function',
+    [None, 'LINEAR', 'LINEAR_EXACT', 'SIGMOID'],
+)
+def test_combined_transform_external_voi_function(voi_lut_function):
+    # The function of a user-defined window should be used, both with a rescale
+    # slope/intercept and with a modality LUT
+    external_voi = VOILUTTransformation(
+        window_center=40,
+        window_width=400,
+        voi_lut_function=voi_lut_function,
+    )
+
+    rescale_dcm = pydicom.dcmread(get_testdata_file('CT_small.dcm'))
+    rescaled = (
+        rescale_dcm.pixel_array * float(rescale_dcm.RescaleSlope) +
+        float(rescale_dcm.RescaleIntercept)
+    )
+    tf = _CombinedPixelTransform(
+        rescale_dcm,
+        apply_voi_transform=True,
+        voi_transform_selector=external_voi,
+    )
+    assert np.allclose(
+        tf(rescale_dcm.pixel_array),
+        external_voi.apply(rescaled),
+    )
+
+    lut_dcm = pydicom.dcmread(get_testdata_file('mlut_18.dcm'))
+    modality_lut = LUT.from_dataset(lut_dcm.ModalityLUTSequence[0])
+    tf = _CombinedPixelTransform(
+        lut_dcm,
+        apply_voi_transform=True,
+        voi_transform_selector=external_voi,
+    )
+    assert np.allclose(
+        tf(lut_dcm.pixel_array),
+        external_voi.apply(modality_lut.apply(lut_dcm.pixel_array)),
+    )
+
+
 def test_combined_transform_voi_lut():
     # A test file that has a voi LUT
     f = get_testdata_file('vlut_04.dcm')
@@ -1123,6 +1194,7 @@ def test_get_frame_bits_stored_less_than_bits_allocated(lazy):
     im = imread(buf, lazy_frame_retrieval=lazy)
 
     assert np.array_equal(im.get_stored_frame(1), expected)
+    assert np.array_equal(im.get_stored_frames([1])[0], expected)
     assert np.array_equal(
         im.get_frame(1, apply_modality_transform=False),
         expected,
@@ -1202,6 +1274,35 @@ def test_tiled_full_no_dimension_index():
 
     tpm1 = im.get_total_pixel_matrix()
     tpm2 = im_no_dim_ind.get_total_pixel_matrix()
+    assert np.array_equal(tpm1, tpm2)
+
+
+def test_tiled_full_other_dimension_index():
+    # There is no requirement on the indices in the dimension index sequence
+    # for TILED FULL images. Hammamatsu have been observed to use
+    # PlanePositionSlideSequence here (using a sequence attribute is noted as
+    # valid in a note in C.7.6.17.1)
+    file_path = Path(__file__)
+    data_dir = file_path.parent.parent.joinpath('data')
+    f = data_dir / 'test_files/sm_image.dcm'
+    im = imread(f)
+
+    dcm = pydicom.dcmread(f)
+
+    # Replace with dimension index sequence containing just
+    # PlanePositionSlideSequence
+    del dcm.DimensionIndexSequence
+    dim_ind_item = pydicom.Dataset()
+    dim_ind_item.DimensionOrganizationUID = UID()
+    # Plane Position Slide Sequence
+    dim_ind_item.DimensionIndexPointer = 0x0048_021A
+    dim_ind_item.DimensionDescriptionLabel = "Plane position slide"
+
+    dcm.DimensionIndexSequence = [dim_ind_item]
+    im_no_other_ind = Image.from_dataset(dcm, copy=False)
+
+    tpm1 = im.get_total_pixel_matrix()
+    tpm2 = im_no_other_ind.get_total_pixel_matrix()
     assert np.array_equal(tpm1, tpm2)
 
 
@@ -1354,6 +1455,12 @@ def test_get_volume_multiframe_ct_subvolumes():
     assert sub_volume.channel_shape == ()
     assert np.array_equal(sub_volume.array, full_volume[1, 10:, 20:].array)
     assert np.array_equal(sub_volume.affine, full_volume[1, 10:, 20:].affine)
+
+    sub_volume = im.get_volume(slice_start=1, slice_end=2)
+
+    assert sub_volume.spatial_shape == (1, 512, 512)
+    assert np.array_equal(sub_volume.array, full_volume[0].array)
+    assert np.array_equal(sub_volume.affine, full_volume[0].affine)
 
     sub_volume = im.get_volume(
         slice_start=-1,

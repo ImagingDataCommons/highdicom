@@ -1591,7 +1591,7 @@ def create_affine_matrix_from_components(
         )
 
     if isinstance(spacing, (float, int)):
-        spacing_arr = [spacing] * 3
+        spacing = [spacing] * 3
     elif not isinstance(spacing, (Sequence, np.ndarray)):
         raise TypeError('Argument "spacing" must be a sequence or float.')
     spacing_arr = np.array(spacing)
@@ -1888,12 +1888,12 @@ def convert_affine_to_convention(
         d not in to_reference_normed for d in from_reference_normed
     ]
     permute_reference = []
-    for d, flipped in zip(to_reference_normed, flip_reference):
-        if flipped:
+    for d in to_reference_normed:
+        if d in from_reference_normed:
+            permute_reference.append(from_reference_normed.index(d))
+        else:
             d_ = PATIENT_ORIENTATION_OPPOSITES[d]
             permute_reference.append(from_reference_normed.index(d_))
-        else:
-            permute_reference.append(from_reference_normed.index(d))
 
     return _transform_affine_matrix(
         affine=affine,
@@ -3554,7 +3554,7 @@ def get_series_volume_positions(
         makes the function tolerant of unsorted inputs. Set to False to check
         whether the positions represent a 3D volume in the specific order in
         which they are passed.
-    allow_missing_postions: bool, optional
+    allow_missing_positions: bool, optional
         Allow for slices missing from the volume. If True, the smallest
         distance between two consecutive slices is found and returned as the
         slice spacing, provided all other spacings are an integer multiple of

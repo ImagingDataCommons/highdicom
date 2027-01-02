@@ -93,6 +93,42 @@ class TestMeasurements(unittest.TestCase):
                 unit=codes.UCUM.Millimeter
             )
 
+    def test_construction_all_values_nan(self):
+        with pytest.raises(ValueError, match='at least one value'):
+            Measurements(
+                name=codes.SCT.Area,
+                values=np.array([np.nan, np.nan]),
+                unit=codes.UCUM.SquareMicrometer
+            )
+
+    def test_get_values_empty_after_read(self):
+        # As written by highdicom 0.29.1 and earlier for a measurement that
+        # was missing for every annotation. This is not standards-compliant,
+        # since Floating Point Values is a Type 1 attribute.
+        dataset = Dataset()
+        name = Dataset()
+        name.CodeValue = '42798000'
+        name.CodingSchemeDesignator = 'SCT'
+        name.CodeMeaning = 'Area'
+        dataset.ConceptNameCodeSequence = [name]
+        unit = Dataset()
+        unit.CodeValue = 'um2'
+        unit.CodingSchemeDesignator = 'UCUM'
+        unit.CodeMeaning = 'Square micrometer'
+        dataset.MeasurementUnitsCodeSequence = [unit]
+        measurement_values = Dataset()
+        measurement_values.FloatingPointValues = b''
+        measurement_values.AnnotationIndexList = b''
+        dataset.MeasurementValuesSequence = [measurement_values]
+        dataset = write_and_read_dataset(dataset)
+
+        measurements = Measurements.from_dataset(dataset)
+
+        with pytest.warns(UserWarning, match='not standard-compliant'):
+            values = measurements.get_values(2)
+        assert values.shape == (2, )
+        assert np.all(np.isnan(values))
+
     def test_alternative_construction_from_dataset(self):
         dataset = Dataset()
         name = Dataset()
@@ -522,6 +558,61 @@ class TestAnnotationGroup(unittest.TestCase):
         dataset = Dataset()
         with pytest.raises(AttributeError):
             AnnotationGroup.from_dataset(dataset)
+
+    def test_construction_graphic_data_types(self):
+        graphic_data = [
+            np.array([[10.0, 20.0]]),
+            np.array([[100.0, 200.0]]),
+        ]
+        for dtype, stored_dtype in [
+            (np.int64, np.float32),
+            (np.float16, np.float32),
+            (np.float32, np.float32),
+            (np.float64, np.float64),
+        ]:
+            with self.subTest(dtype=dtype):
+                group = AnnotationGroup(
+                    number=1,
+                    uid=UID(),
+                    label='first',
+                    annotated_property_category=codes.SCT.AnatomicalStructure,
+                    annotated_property_type=codes.SCT.Cell,
+                    algorithm_type=AnnotationGroupGenerationTypeValues.MANUAL,
+                    graphic_type=GraphicTypeValues.POINT,
+                    graphic_data=[item.astype(dtype) for item in graphic_data],
+                )
+
+                # Decode the stored values rather than the original arrays
+                parsed_group = AnnotationGroup.from_dataset(group)
+                decoded = parsed_group.get_graphic_data(coordinate_type='2D')
+                assert len(decoded) == len(graphic_data)
+                for item, expected in zip(decoded, graphic_data):
+                    assert item.dtype == stored_dtype
+                    np.testing.assert_array_equal(item, expected)
+
+    def test_construction_unsupported_graphic_data_types(self):
+        unsupported_dtypes = [np.bool_, np.complex64]
+        if np.dtype(np.longdouble).itemsize > 8:
+            # On some platforms, this is the same as np.float64
+            unsupported_dtypes.append(np.longdouble)
+
+        for dtype in unsupported_dtypes:
+            with self.subTest(dtype=dtype):
+                with pytest.raises(TypeError, match='Got data type'):
+                    AnnotationGroup(
+                        number=1,
+                        uid=UID(),
+                        label='first',
+                        annotated_property_category=(
+                            codes.SCT.AnatomicalStructure
+                        ),
+                        annotated_property_type=codes.SCT.Cell,
+                        algorithm_type=(
+                            AnnotationGroupGenerationTypeValues.MANUAL
+                        ),
+                        graphic_type=GraphicTypeValues.POINT,
+                        graphic_data=[np.array([[10, 20]], dtype=dtype)],
+                    )
 
     def test_construction_with_wrong_graphic_data_point(self):
         with pytest.raises(ValueError):

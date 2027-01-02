@@ -141,7 +141,6 @@ _DCM_SQL_TYPE_MAP = {
     'SL': 'INTEGER',
     'SS': 'INTEGER',
     'ST': 'TEXT',
-    'SQ': 'TEXT',  # only for codes
     'UI': 'TEXT',
     'UL': 'INTEGER',
     'UR': 'TEXT',
@@ -754,6 +753,12 @@ class _CombinedPixelTransform:
                                 "a single transform."
                             )
                         voi_center_width = (float(voi_center), float(voi_width))
+                        voi_function = str(
+                            voi_transform_selector.get(
+                                'VOILUTFunction',
+                                'LINEAR'
+                            )
+                        )
                 else:
                     # Need to find existing VOI LUT information
                     if 'VOILUTSequence' in image:
@@ -4673,7 +4678,7 @@ class _Image(SOPClass):
                         samples_per_pixel=self.SamplesPerPixel,
                         bits_allocated=self.BitsAllocated,
                         bits_stored=self.get(
-                            'BitsAllocated',
+                            'BitsStored',
                             self.BitsAllocated
                         ),
                         photometric_interpretation=(
@@ -5246,7 +5251,7 @@ class _Image(SOPClass):
                         col_data.append([v])
 
         for source_image_item in self.get('SourceImageSequence', []):
-            ref_uid = source_image_item.ReferencedSOPInstanceUID,
+            ref_uid = source_image_item.ReferencedSOPInstanceUID
 
             locations_preserved = source_image_item.get(
                 'SpatialLocationsPreserved'
@@ -5320,31 +5325,6 @@ class _Image(SOPClass):
             sfgs = self.SharedFunctionalGroupsSequence[0]
         if 'PerFrameFunctionalGroupsSequence' in self:
             first_pffgs = self.PerFrameFunctionalGroupsSequence[0]
-
-        dim_indices: dict[int, list[int]] = {
-            ptr: [] for ptr in self._dim_ind_pointers
-        }
-        dim_values: dict[int, list[Any]] = {
-            ptr: [] for ptr in self._dim_ind_pointers
-        }
-
-        # Check for dimension index values in the shared functional groups
-        if sfgs is not None:
-            for ptr in self._dim_ind_pointers:
-                grp_ptr = func_grp_pointers[ptr]
-                dim_val = None
-                if grp_ptr is not None:
-                    try:
-                        dim_val = sfgs[grp_ptr][0][ptr].value
-                    except KeyError:
-                        pass
-                else:
-                    try:
-                        dim_val = sfgs[ptr].value
-                    except KeyError:
-                        pass
-                if dim_val is not None:
-                    dim_values[ptr] = [dim_val] * self.number_of_frames
 
         # Additional information that is not one of the indices
         extra_collection_pointers = []
@@ -5432,6 +5412,9 @@ class _Image(SOPClass):
         self._missing_reference_instances = []
 
         if self._is_tiled_full:
+            dim_indices: dict[int, list[int]] = {}
+            dim_values: dict[int, list[Any]] = {}
+
             # With TILED_FULL, there is no PerFrameFunctionalGroupsSequence,
             # so we have to deduce the per-frame information
             row_tag = 0x0048_021F  # RowPositionInTotalImagePixelMatrix
@@ -5464,28 +5447,37 @@ class _Image(SOPClass):
                 if len(self.OpticalPathSequence) > 1:
                     tiled_full_dim_indices |= {op_tag}
 
-            # If the image has a dimension index sequence, enforce that it
-            # contains the expected indices
-            if (
-                'DimensionIndexSequence' in self and
-                len(tiled_full_dim_indices - set(dim_indices.keys())) > 0
-            ):
-                expected_str = ", ".join(
-                    keyword_for_tag(t) for t in tiled_full_dim_indices
-                )
-                raise RuntimeError(
-                    'Expected images with '
-                    '"DimensionOrganizationType" of "TILED_FULL" '
-                    'to have the following dimension index pointers: '
-                    f'{expected_str}.'
-                )
-
             # Create indices for each of the dimensions
             for ptr, vals in dim_values.items():
                 _, indices = np.unique(vals, return_inverse=True)
                 dim_indices[ptr] = (indices + 1).tolist()
 
         else:
+            dim_indices: dict[int, list[int]] = {
+                ptr: [] for ptr in self._dim_ind_pointers
+            }
+            dim_values: dict[int, list[Any]] = {
+                ptr: [] for ptr in self._dim_ind_pointers
+            }
+
+            # Check for dimension index values in the shared functional groups
+            if sfgs is not None:
+                for ptr in self._dim_ind_pointers:
+                    grp_ptr = func_grp_pointers[ptr]
+                    dim_val = None
+                    if grp_ptr is not None:
+                        try:
+                            dim_val = sfgs[grp_ptr][0][ptr].value
+                        except KeyError:
+                            pass
+                    else:
+                        try:
+                            dim_val = sfgs[ptr].value
+                        except KeyError:
+                            pass
+                    if dim_val is not None:
+                        dim_values[ptr] = [dim_val] * self.number_of_frames
+
             # Some of the indexed pointers may be in the shared
             # functional groups
             if 'SharedFunctionalGroupsSequence' in self:
@@ -7817,8 +7809,11 @@ class _Image(SOPClass):
                     slice_start = slice_start - 1
 
             if slice_end is not None:
-                if slice_start == 0:
-                    raise ValueError()
+                if slice_end == 0:
+                    raise ValueError(
+                        "Value of 'slice_end' cannot be 0. Did you mean to "
+                        "pass 'as_indices=True'?"
+                    )
                 elif slice_end > 0:
                     slice_end = slice_end - 1
 
