@@ -7032,6 +7032,64 @@ class TestSegmentationParsing:
                 apply_palette_color_lut=True,
             )
 
+    def test_parsing_labelmap_segment_number_above_255(self):
+        ct_image = dcmread(
+            Path(__file__).parent.parent / 'data/test_files/ct_image.dcm'
+        )
+        array = np.zeros((ct_image.Rows, ct_image.Columns), dtype=np.uint16)
+        array[20:30, 20:30] = 1
+        array[70:80, 70:80] = 300
+        seg = Segmentation(
+            source_images=[ct_image],
+            pixel_array=array,
+            segmentation_type=SegmentationTypeValues.LABELMAP,
+            segment_descriptions=[
+                SegmentDescription(
+                    segment_number=number,
+                    segment_label=f'Segment #{number}',
+                    segmented_property_category=codes.SCT.Organ,
+                    segmented_property_type=codes.SCT.Bone,
+                    algorithm_type=SegmentAlgorithmTypeValues.MANUAL,
+                )
+                for number in (1, 300)
+            ],
+            series_instance_uid=UID(),
+            series_number=1,
+            sop_instance_uid=UID(),
+            instance_number=1,
+            manufacturer='manufacturer',
+            manufacturer_model_name='model_name',
+            software_versions='123',
+            device_serial_number='456',
+        )
+
+        out = seg.get_pixels_by_source_instance(
+            source_sop_instance_uids=[ct_image.SOPInstanceUID],
+        )
+        assert np.array_equal(out[0, ..., 0], array == 1)
+        assert np.array_equal(out[0, ..., 1], array == 300)
+
+        out = seg.get_pixels_by_source_instance(
+            source_sop_instance_uids=[ct_image.SOPInstanceUID],
+            combine_segments=True,
+            segment_numbers=[300],
+        )
+        assert np.array_equal(out[0], np.where(array == 300, 300, 0))
+
+        out = seg.get_pixels_by_source_instance(
+            source_sop_instance_uids=[ct_image.SOPInstanceUID],
+            combine_segments=True,
+            relabel=True,
+        )
+        assert np.array_equal(out[0], (array == 1) + 2 * (array == 300))
+
+        array[0, 0] = 1000
+        seg.PixelData = array.tobytes()
+        with pytest.raises(ValueError, match='highest described segment'):
+            seg.get_pixels_by_source_instance(
+                source_sop_instance_uids=[ct_image.SOPInstanceUID],
+            )
+
     def test_parsing_nonconsecutive_segment_numbers(self):
         # parsing a labelmap segmentation with non-consective segment numbers
         seg_num = 4

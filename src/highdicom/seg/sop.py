@@ -1958,7 +1958,7 @@ class Segmentation(_Image):
                 remove_palette_color_values = None
 
             intermediate_dtype = (
-                _get_unsigned_dtype(self.BitsStored)
+                _get_unsigned_dtype(2 ** self.BitsStored - 1)
                 if need_remap else dtype
             )
 
@@ -2003,7 +2003,13 @@ class Segmentation(_Image):
                             else output_bg_val
                         )
 
-                out_array = remapping[out_array]
+                try:
+                    out_array = remapping[out_array]
+                except IndexError as e:
+                    raise ValueError(
+                        'The pixel data contain a value above the highest '
+                        'described segment number.'
+                    ) from e
 
             if not combine_segments:
                 # Obscure trick to calculate one-hot. By this point, whatever
