@@ -98,6 +98,22 @@ class TestMeasurements(unittest.TestCase):
                 unit=codes.UCUM.SquareMicrometer
             )
 
+    def test_get_values_invalid_annotation_index(self):
+        measurements = Measurements(
+            name=codes.SCT.Area,
+            values=np.array([5.0], np.float32),
+            unit=codes.UCUM.SquareMicrometer,
+        )
+        item = measurements.MeasurementValuesSequence[0]
+        # Annotation indices are one-based, so zero must not wrap around
+        # to the last annotation.
+        item.AnnotationIndexList = np.array([0], np.int32).tobytes()
+        with pytest.raises(IndexError, match='annotation index'):
+            measurements.get_values(3)
+        item.AnnotationIndexList = np.array([4], np.int32).tobytes()
+        with pytest.raises(IndexError, match='annotation index'):
+            measurements.get_values(3)
+
     def test_get_values_empty_after_read(self):
         # As written by highdicom 0.29.1 and earlier for a measurement that
         # was missing for every annotation. This is not standards-compliant,
