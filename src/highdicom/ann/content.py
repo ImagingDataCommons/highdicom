@@ -148,7 +148,7 @@ class Measurements(Dataset):
                 np.any(stored_indices < 0) or
                 np.any(stored_indices >= number_of_annotations)
             ):
-                raise IndexError('annotation index out of bounds')
+                raise IndexError('Annotation index out of bounds')
             values[stored_indices] = stored_values
         except IndexError as error:
             raise IndexError(
