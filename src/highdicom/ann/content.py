@@ -142,6 +142,13 @@ class Measurements(Dataset):
         else:
             stored_indices = np.arange(number_of_annotations)
         try:
+            # Negative indices would otherwise wrap around, so check bounds
+            # explicitly rather than relying on NumPy indexing errors.
+            if (
+                np.any(stored_indices < 0) or
+                np.any(stored_indices >= number_of_annotations)
+            ):
+                raise IndexError('Annotation index out of bounds')
             values[stored_indices] = stored_values
         except IndexError as error:
             raise IndexError(
